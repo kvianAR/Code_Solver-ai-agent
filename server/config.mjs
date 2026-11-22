@@ -12,7 +12,7 @@ export function validateConfig(input) {
   c.automaticRetryMinutes ??= 60;
   c.groqBaseUrl ??= 'https://api.groq.com/openai/v1';
   c.additionalChecks ??= true;c.adaptivePractice ??= true;
-  c.sessionTokenBudget ??= 100000;c.maxSessionCalls ??= 32;c.dailyCostBudgetUSD ??= 0;
+  c.sessionTokenBudget ??= 300000;c.maxSessionCalls ??= 32;c.dailyCostBudgetUSD ??= 0;
   c.providerPricing ??= {groq:null,gemini:null};
   c.dailyReservePerQuestion??=6000;c.providerCooldownSeconds??=120;
   c.localAI={enabled:false,backend:'ollama',baseUrl:'http://127.0.0.1:11434',model:'',cloudFallback:true,preference:'local-first',...c.localAI};

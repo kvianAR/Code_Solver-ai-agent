@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.3.10 — Recover current-question submissions and clarify session budgets
+
+- Make Solve this question submit directly even when learning review mode is enabled. Save the verified tab account for consistent progress reporting.
+- Schedule current-question retries with the original slug and session submission mode. Recover the saved unsent draft and checkpoint instead of generating an unrelated batch.
+- Raise the default session token allowance to 300,000. Distinguish token reservations from API-call limits in budget errors while retaining all usage history and configured daily limits.
+- Add regression coverage for current-tab dispatch, exact-question recovery, account tracking and budget failures.
+
+
 ## 3.3.9 — Select unsolved unique questions for normal batches
 
 - Exclude previously accepted revision questions from normal daily/manual selection. Preserve adaptive topic recommendations while selecting fresh unsolved questions.

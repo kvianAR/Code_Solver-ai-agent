@@ -112,3 +112,15 @@ test('the manual solve button submits even while saved learning review mode is e
  const f=await runPoll(false);const response=await f.message({type:'run-leetcode-now',count:2});
  assert.equal(response.ok,true);assert.equal(f.started.length,1);assert.equal(f.started[0][0].reviewBeforeSubmit,false);assert.equal(f.started[0][1],true);assert.equal(f.started[0][2],2);
 });
+
+test('Solve this question submits the active unsolved LeetCode tab even when learning review is enabled',async()=>{
+ const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeAccount:'OldUser'});f.tabs.push({id:19,url:'https://leetcode.com/problems/two-sum/description/',status:'complete',active:true});
+ const response=await f.message({type:'solve-current-question'});
+ assert.equal(response.ok,true,response.error);assert.equal(response.started,true);assert.equal(f.started.length,1);
+ assert.equal(f.started[0][0].reviewBeforeSubmit,false);assert.equal(f.started[0][2],1);assert.equal(f.started[0][3],'TestUser');assert.equal(f.started[0][4],'two-sum');assert.equal(f.saved.leetcodeAccount,'TestUser');assert.equal(f.saved.leetcodeSession.status,'signed-in');
+});
+test('scheduled current-question recovery retains its exact slug and submission mode',async()=>{
+ const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeRuns:{pending:{id:'pending-current',date,mode:'manual',username:'TestUser',target:1,requestedSlug:'two-sum',reviewBeforeSubmit:false,status:'retrying',nextRetryAt:new Date(Date.now()-60000).toISOString(),tasks:[]}}});
+ assert.equal(f.started.length,1);assert.equal(f.started[0][4],'two-sum');assert.equal(f.started[0][0].reviewBeforeSubmit,false);
+});

@@ -614,3 +614,12 @@ test('manual batch requests untouched questions and excludes already solved revi
  const run=Object.values(f.runs)[0];assert.equal(run.status,'completed');assert.equal(f.calls.submitted.length,2);assert.ok(!f.calls.submitted.includes('solved-revision'));
  assert.ok(f.calls.discovered.every(options=>options.untouchedOnly&&options.skipAcceptedQotd));
 });
+
+test('retrying the same current question recovers its saved draft without starting a fresh unrelated batch',async()=>{
+ let checks=0;const f=fixture({discover:async options=>({username:'Leetcoder071',questions:[{titleSlug:options.requestedSlug,title:'Chosen question',selection:'CURRENT TAB',status:null}]}),preflight:async()=>{if(++checks===1)throw Object.assign(Error('Temporary test outage'),{kind:'temporary'});return {ok:true};}});
+ const submitConfig={...config,reviewBeforeSubmit:false};
+ f.runner.start(submitConfig,true,1,'Leetcoder071','chosen-question');await f.runner.done;
+ const first=Object.values(f.runs)[0];assert.equal(first.status,'retrying');assert.equal(first.requestedSlug,'chosen-question');
+ f.runner.start(submitConfig,true,1,'Leetcoder071','chosen-question');await f.runner.done;
+ const resumed=Object.values(f.runs).find(run=>run.id!==first.id);assert.equal(resumed.status,'completed');assert.equal(resumed.resumedFrom,first.id);assert.equal(f.calls.solved,1);assert.deepEqual(f.calls.submitted,['chosen-question']);
+});

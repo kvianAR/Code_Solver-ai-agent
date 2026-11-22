@@ -288,7 +288,7 @@ async function poll(){
     let diagnostic={kind:'scheduled',message:`Scheduled for ${state.config.dailyStartTime} ${state.config.timezone}.`,updatedAt:new Date().toISOString()};
     if(state.config.leetcode?.enabled){
       handleContests().catch(()=>{});
-      if(accountVerified&&!runner.active){const pending=manualRetryRun(leetcodeRuns,state.config,account);if(pending)startRun({...state.config,reviewBeforeSubmit:pending.reviewBeforeSubmit??state.config.reviewBeforeSubmit},true,pending.target,account);}
+      if(accountVerified&&!runner.active){const pending=manualRetryRun(leetcodeRuns,state.config,account);if(pending)startRun({...state.config,reviewBeforeSubmit:pending.reviewBeforeSubmit??state.config.reviewBeforeSubmit},true,pending.target,account,pending.requestedSlug||'');}
       const scheduleMoved=account&&state.config.autoMode&&shouldRetryForLaterSchedule(live,state.config);
       let movedRetryNumber=1;
       if(scheduleMoved&&!runner.active){
@@ -450,11 +450,12 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
       if(!connection)throw Error('Connect the extension to the agent first');
       const state=await serverApi(connection,'state');
       const response=await sendLeetCodeMessage(tab,{type:'leetcode-session'},()=>false);
-      if(!response?.ok)throw Error(response?.error||'Could not check LeetCode login');
+      if(!response?.ok)throw bridgeError(response,'Could not check LeetCode login');
       const account=response.value?.signedIn?response.value.username:'';
       if(!account)throw Error('Sign in to LeetCode in this tab first');
+      await chrome.storage.local.set({leetcodeAccount:account,leetcodeSession:{status:'signed-in',username:account,checkedAt:new Date().toISOString(),error:''}});
       preferredLeetCodeTabId=tab.id;
-      return {ok:true,...startRun(state.config,true,1,account,slug)};
+      return {ok:true,...startRun({...state.config,reviewBeforeSubmit:false},true,1,account,slug)};
     })().then(sendResponse).catch(error=>sendResponse({ok:false,error:error.message}));
     return true;
   }

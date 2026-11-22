@@ -43,3 +43,17 @@ test('malformed provider token splits cannot erase a reserved cost',()=>{
   held.settle({tokens:15,inputTokens:-10,outputTokens:25});
   assert.ok(s.state.usage[date].estimatedCostUSD>0);assert.equal(s.state.usage[date].providers.groq.estimatedCalls,1);
 });
+
+test('session token and call limit failures identify the exact setting and preserve existing usage',()=>{
+ const tokens=store();reserveUsage(tokens,date,'groq','session','x'.repeat(300),500);
+ assert.throws(()=>reserveUsage(tokens,date,'groq','session','x'.repeat(300),500),error=>error.kind==='budget'&&/tokens used/.test(error.message)&&/Session token budget/.test(error.message));
+ assert.equal(tokens.state.usage[date].sessions.session.calls,1);
+ const calls=store({sessionTokenBudget:10000,maxSessionCalls:1});reserveUsage(calls,date,'groq','session','abc',128);
+ assert.throws(()=>reserveUsage(calls,date,'groq','session','abc',128),error=>error.kind==='budget'&&/1 API calls used/.test(error.message)&&/Max session calls/.test(error.message));
+ assert.equal(calls.state.usage[date].sessions.session.calls,1);
+});
+test('raising the same session token limit resumes reservations without resetting history',()=>{
+ const s=store();reserveUsage(s,date,'groq','session','x'.repeat(300),500);
+ s.state.config.sessionTokenBudget=3000;reserveUsage(s,date,'groq','session','x'.repeat(300),500);
+ assert.equal(s.state.usage[date].sessions.session.tokens,1200);assert.equal(s.state.usage[date].sessions.session.calls,2);
+});

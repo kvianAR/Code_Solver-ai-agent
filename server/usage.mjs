@@ -12,7 +12,13 @@ export function reserveUsage(store,date,provider,sessionId,prompt,maxOutputToken
   if(usage.tokens+tokens>c.dailyTokenBudget)throw Error('Daily token budget reached');
   const protectedWork=dailyProtection(store,date);
   if(!['daily','readiness'].includes(options.priority)&&c.dailyTokenBudget-usage.tokens-tokens<protectedWork.tokens)throw Error('Budget allowance is reserved for the remaining daily allotted questions. Finish daily work before optional practice.');
-  if(session.tokens+tokens>(c.sessionTokenBudget||c.dailyTokenBudget)||session.calls>=(c.maxSessionCalls||32))throw Error('Session budget reached; raise the session limit in Settings to continue');
+  const sessionTokenLimit=c.sessionTokenBudget||c.dailyTokenBudget;
+  if(session.tokens+tokens>sessionTokenLimit){
+    throw Object.assign(Error(`Session budget reached: ${session.tokens.toLocaleString('en-IN')} tokens used plus ${tokens.toLocaleString('en-IN')} reserved for this request exceeds the ${sessionTokenLimit.toLocaleString('en-IN')} session token limit. Increase Session token budget in Settings.`),{kind:'budget'});
+  }
+  if(session.calls>=(c.maxSessionCalls||32)){
+    throw Object.assign(Error(`Session budget reached: ${session.calls} API calls used, limit ${c.maxSessionCalls||32}. Increase Max session calls in Settings.`),{kind:'budget'});
+  }
   if(provider!=='local'&&c.dailyCostBudgetUSD>0&&!priced)throw Error('Set model prices before enabling the daily cost budget');
   if(provider!=='local'&&c.dailyCostBudgetUSD>0&&(usage.calls>Object.values(usage.providers).reduce((n,p)=>n+p.calls,0)||Object.values(usage.providers).some(p=>p.unpricedCalls>0||p.unpricedCalls===undefined&&p.calls>0)))throw Error('Earlier calls have unknown cost. Use token limits today and enable the cost budget on the next local day');
   const reservedCost=!['daily','readiness'].includes(options.priority)?protectedWork.estimatedCostUSD:0;

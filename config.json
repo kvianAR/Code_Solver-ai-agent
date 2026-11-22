@@ -12,7 +12,7 @@
   "groqBaseUrl": "https://api.groq.com/openai/v1",
   "additionalChecks": true,
   "adaptivePractice": true,
-  "sessionTokenBudget": 100000,
+  "sessionTokenBudget": 300000,
   "maxSessionCalls": 32,
   "dailyCostBudgetUSD": 0,
   "providerPricing": {"groq": null, "gemini": null, "coarena": null},

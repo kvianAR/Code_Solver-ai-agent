@@ -33,7 +33,7 @@ export function repairQuestionForProviderChange(run,config){
 export function manualRetryRun(runs,config,username,now=new Date()){
   if(!config.leetcode?.enabled||!username)return null;
   const date=localClock(config.timezone,now).date,ancestors=new Set(Object.values(runs).map(r=>r.resumedFrom).filter(Boolean));
-  return Object.values(runs).filter(r=>r.mode==='manual'&&r.date===date&&r.username?.toLowerCase()===username.toLowerCase()&&!ancestors.has(r.id)&&!r.requestedSlug&&r.status==='retrying'&&!r.reviewRequired&&Date.parse(r.nextRetryAt)<=now.getTime())
+  return Object.values(runs).filter(r=>r.mode==='manual'&&r.date===date&&r.username?.toLowerCase()===username.toLowerCase()&&!ancestors.has(r.id)&&r.status==='retrying'&&!r.reviewRequired&&Date.parse(r.nextRetryAt)<=now.getTime())
     .sort((a,b)=>(b.startedAt||'').localeCompare(a.startedAt||''))[0]||null;
 }
 export function unresolvedSubmission(runs,username,titleSlug){
@@ -247,8 +247,8 @@ export class LeetCodeRunner {
       const runs = await this.io.load();
       if (!manual && (!config.autoMode || clock.time < config.dailyStartTime || TERMINAL.has(dailyRunForAccount(runs,clock.date,accountUsername)?.status))) return;
       const resumedIds=new Set(Object.values(runs).map(r=>r.resumedFrom).filter(Boolean));
-      const previousManual=manual&&!requestedSlug&&accountUsername?Object.values(runs)
-        .filter(r=>!resumedIds.has(r.id)&&!r.requestedSlug&&r.mode==='manual'&&r.date===clock.date&&r.username?.toLowerCase()===accountUsername.toLowerCase()&&r.target===manualTarget&&['blocked','retrying','waiting','interrupted','failed',...(!config.reviewBeforeSubmit?['review']:[])].includes(r.status))
+      const previousManual=manual&&accountUsername?Object.values(runs)
+        .filter(r=>!resumedIds.has(r.id)&&(r.requestedSlug||'')===requestedSlug&&r.mode==='manual'&&r.date===clock.date&&r.username?.toLowerCase()===accountUsername.toLowerCase()&&r.target===manualTarget&&['blocked','retrying','waiting','interrupted','failed',...(!config.reviewBeforeSubmit?['review']:[])].includes(r.status))
         .sort((a,b)=>(b.startedAt||'').localeCompare(a.startedAt||''))[0]:null;
       const manualResume=(previousManual?.tasks||[]).filter(task=>task.status==='accepted'||String(task.problem?.status).toLowerCase()!=='ac').map(task=>{
         if(task.status==='accepted'||config.reviewBeforeSubmit&&task.status==='review')return structuredClone(task);
