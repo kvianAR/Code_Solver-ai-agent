@@ -46,6 +46,16 @@ export function createServer(store,platform,agent,options={}) {
         state.today=localTime(new Date(),store.state.config.timezone).date;
         state.serverVersion=SERVER_VERSION;state.apiVersion=1;state.extensionHealth=extensionHealth(store,SERVER_VERSION);state.dailyProtection=dailyProtection(store,state.today);state.dailyReadiness=Object.values(store.state.dailyReadiness).sort((a,b)=>b.checkedAt.localeCompare(a.checkedAt))[0]||null;
         send(200,state);
+      }else if(route==='POST /api/extension/login-required'){
+        const config=store.state.config;
+        const date=localTime(new Date(),config.timezone).date;
+        if(config.autoMode&&config.leetcode?.enabled&&store.state.lastLeetCodeLoginAlertDate!==date){
+          store.state.lastLeetCodeLoginAlertDate=date;
+          agent.notify('LeetCode sign-in required',
+            'Open the Practice Ex VPS screen and sign in to LeetCode. Complete any verification prompt there. Daily practice will resume after sign-in.',
+            'error','leetcode-login');
+        }
+        send(200,{ok:true});
       }else if(route==='POST /api/extension/heartbeat'){
         send(200,recordHeartbeat(store,await body(req,5000)));
       }else if(route==='GET /api/readiness'){
@@ -112,15 +122,42 @@ export function createServer(store,platform,agent,options={}) {
         const {id}=await body(req);launchUpdate(store,id,rollback);send(202,{ok:true,message:'Local server is restarting. Reload the extension when it is ready.'});
       }else if(route==='GET /api/diagnostics'){
         send(200,await diagnostics(store));
+      }else if(route==='POST /api/model-entry'){
+        const input=await body(req),old=store.state.config;
+        const id=input.id||'model-'+crypto.randomUUID().replaceAll('-','');
+        const builtin=['groq','gemini','coarena'].includes(id);
+        const existing=old.modelEntries[id];
+        if(!builtin&&!/^model-[a-f0-9]{32}$/.test(id))throw Error('Invalid model entry');
+        if(input.id&&!builtin&&!existing)throw Error('Model entry was not found');
+        if(typeof input.key!=='string'||input.key.length>1000)throw Error('Invalid API key');
+        const modelEntries={...old.modelEntries},modelPriorities={...old.modelPriorities},models={...old.models};
+        if(!old.modelRouting)old.providerOrder.forEach((provider,index)=>{modelPriorities[provider]=index+1;});
+        if(input.remove){
+          if(builtin)throw Error('Disable the built-in entry or clear its key');
+          delete modelEntries[id];delete modelPriorities[id];
+        }else{
+          if(builtin)models[id]=input.model;
+          else modelEntries[id]={label:input.label,model:input.model,baseUrl:input.baseUrl};
+          modelPriorities[id]=input.priority??null;
+        }
+        const updated=validateConfig({...old,modelEntries,modelPriorities,models,modelRouting:true});
+        if(!builtin&&!input.remove&&(!existing||new URL(existing.baseUrl).origin!==new URL(updated.modelEntries[id].baseUrl).origin)&&!input.key.trim())throw Error('Enter an API key for this endpoint');
+        store.state.config=updated;
+        if(input.remove||input.clearKey||input.key.trim())store.setSecret(id,input.remove||input.clearKey?'':input.key.trim());
+        if(modelEntries[id]?.model!==existing?.model||modelEntries[id]?.baseUrl!==existing?.baseUrl||models[id]!==old.models[id]){
+          delete store.state.disabledProviders[id];delete store.state.providerHealth[id];delete store.state.providerCooldowns[id];
+        }
+        store.state.dailyReadiness={};store.save();send(200,{ok:true,id});
       }else if(route==='GET /api/provider-models'){
         const provider=url.searchParams.get('provider');
-        if(!['groq','gemini','coarena'].includes(provider)||!store.secret(provider))throw Error('Save a provider key first');
+        if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider))||!store.secret(provider))throw Error('Save a provider key first');
         send(200,{models:await listModels(provider,store.secret(provider),store.state.config)});
       }else if(route==='GET /api/leetcode/contests'){
         send(200,await refreshOfficialContests(store,{force:url.searchParams.get('force')==='1'}));
       }else if(route==='GET /api/catalog'){send(200,(await platform.problems()).map(publicProblem));}
       else if(route==='POST /api/config') {
         const input=await body(req);const old=store.state.config;
+        delete input.modelEntries;
         if(agent.running.size&&(['language','platform'].some(k=>JSON.stringify(input[k]??old[k])!==JSON.stringify(old[k]))))throw Error('Pause and finish active work before changing language or platform');
         store.state.config=validateConfig({...old,...input,models:{...old.models,...input.models},platform:{...old.platform,...input.platform},judge:{...old.judge,...input.judge},providerPricing:{...old.providerPricing,...input.providerPricing},localAI:{...old.localAI,...input.localAI},leetcode:{...old.leetcode,...input.leetcode}});
         for(const provider of ['groq','gemini','coarena'])if(input.models?.[provider]&&input.models[provider]!==old.models[provider]){delete store.state.disabledProviders[provider];delete store.state.providerHealth[provider];delete store.state.providerCooldowns[provider];if(!input.providerPricing?.[provider])store.state.config.providerPricing[provider]=null;}
@@ -133,13 +170,13 @@ export function createServer(store,platform,agent,options={}) {
         if(typeof key!=='string'||key.length>1000)throw Error('Invalid key');
         store.setSecret(provider,key.trim());agent.resumeBlocked();send(200,{ok:true});
       }else if(route==='POST /api/provider-test') {
-        const {provider}=await body(req);if(!['groq','gemini','coarena'].includes(provider))throw Error('Unknown provider');
-        if(!store.secret(provider))throw Error('Save a key first');
+        const {provider}=await body(req);
+        if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider))||!store.secret(provider))throw Error('Save a key first');
         // This explicit connection test is a paid API call and is counted against the budget.
         const c=store.state.config,d=localTime(new Date(),c.timezone).date;
         const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,'Return JSON {\"ok\":true}.',128,{priority:'readiness'});
         let r;
-        try{r=await complete(provider,store.secret(provider),c.models[provider],'Return JSON {"ok":true}.',{...c,maxOutputTokens:128});}
+        try{r=await complete(provider,store.secret(provider),providerModel(c,provider),'Return JSON {"ok":true}.',{...c,maxOutputTokens:128});}
         catch(e){store.providerResult(provider,e.kind||'temporary',e.message);throw e;}
         reservation.settle(r);
         delete store.state.disabledProviders[provider];delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');agent.resumeBlocked();send(200,{ok:true,message:'Provider connected'});
@@ -163,14 +200,23 @@ export function createServer(store,platform,agent,options={}) {
         if(learning&&!['hint','approach','review','solution','compare'].includes(input.stage))throw Error('Choose a learning stage');
         if(learning&&['review','compare'].includes(input.stage)&&(typeof input.code!=='string'||!input.code.trim()||input.code.length>60000))throw Error('Paste your code to review');
         let lastError,outputError;
-        const providers=generationProviders(c,input.avoidProvider);
+        const deadline=Date.now()+(c.modelRouting?110000:150000);
+        const excluded=new Set(Array.isArray(input.excludedModels)?input.excludedModels:[]);
+        const providers=generationProviders(c,input.avoidProvider).filter(id=>!excluded.has(id));
+        const preferred=c.modelRouting?providers.indexOf(input.preferredModel):-1;
+        if(preferred>0)providers.unshift(...providers.splice(preferred,1));
+        if(!providers.length)throw new ProviderError('All enabled models reached their attempt limit for this question','output');
         for(const provider of providers) {
           if(!providerAvailable(store,provider))continue;
+          if(c.modelRouting&&Date.now()>=deadline){
+            const error=new ProviderError('More model entries are queued for the next retry','temporary');
+            error.retryAt=new Date(Date.now()+60000).toISOString();throw error;
+          }
           const prompt=interviewFeedback?interviewPrompt(interviewRow,c.language):learning?learningPrompt(input.problem,c.language,input.stage,input.code||''):leetcodeSolutionPrompt(input.problem,c.language,input.feedback||'',input.attemptPlan||{});
           const date=localTime(new Date(),c.timezone).date;
           let reservation;try{reservation=reserveUsage(store,date,provider,input.sessionId,prompt,c.maxOutputTokens,{priority:!learning&&(input.automatic||String(input.sessionId||'').startsWith('automatic:'))?'daily':'optional'});}catch(error){if(provider!=='local'&&providers.includes('local')&&/cost|prices/i.test(error.message)){lastError=error;continue;}throw error;}
           try {
-            const result=await agent.complete(provider,store.secret(provider),providerModel(c,provider),prompt,{...c,requestTimeoutSeconds:Math.min(c.requestTimeoutSeconds,45)});
+            const result=await agent.complete(provider,store.secret(provider),providerModel(c,provider),prompt,{...c,requestTimeoutSeconds:Math.max(1,Math.min(c.requestTimeoutSeconds,45,Math.ceil((deadline-Date.now())/1000)))});
             const usage=reservation.settle(result);
             let solution;
             if(learning&&input.stage!=='solution'){let value;try{value=JSON.parse(result.text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{throw new ProviderError('Provider returned invalid learning JSON','output');}if(typeof value.text!=='string'||value.text.length>30000)throw new ProviderError('Provider returned invalid learning guidance','output');let feedback;if(interviewFeedback){try{feedback=parseInterviewFeedback(value);}catch{throw new ProviderError('Provider returned invalid interview rubric','output');}}solution={text:value.text,...(interviewFeedback?{feedback}:{})};}
@@ -193,7 +239,7 @@ export function createServer(store,platform,agent,options={}) {
         }
         if(outputError&&providers.some(p=>providerAvailable(store,p)))throw outputError;
         const nextReady=providers.filter(p=>!store.state.disabledProviders?.[p]).map(p=>Date.parse(store.state.providerCooldowns?.[p]?.until||'')).filter(t=>t>Date.now()).sort((a,b)=>a-b)[0];
-        if(nextReady&&(!lastError||['temporary','rate'].includes(lastError.kind))){const error=lastError||new ProviderError('Configured providers are cooling down','temporary');error.retryAt=new Date(nextReady).toISOString();throw error;}
+        if(nextReady&&(c.modelRouting||!lastError||['temporary','rate'].includes(lastError.kind))){const error=lastError||new ProviderError('Configured providers are cooling down','temporary');error.retryAt=new Date(nextReady).toISOString();throw error;}
         throw lastError||Error('No provider is ready. Check local model settings, keys and provider cooldowns.');
       }else if(route==='POST /api/leetcode/verify') {
         const input=await body(req),c=store.state.config;

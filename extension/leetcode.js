@@ -13,11 +13,13 @@
   }
   function responseError(response,message,extra={}){
     const error=Object.assign(Error(message),extra);
-    if(response.status===429){
+    if(response.status===429||['preflight-forbidden','submit-forbidden'].includes(error.kind)){
       const header=response.headers?.get?.('retry-after');
       const seconds=header&&/^\d+(?:\.\d+)?$/.test(header.trim())?Number(header):NaN;
       const date=Number.isFinite(seconds)?Date.now()+seconds*1000:Date.parse(header||'');
-      error.retryAfterProvided=Number.isFinite(date);error.kind='rate';error.retryAt=new Date(Math.max(Date.now()+1000,Number.isFinite(date)?date:Date.now()+60000)).toISOString();
+      error.retryAfterProvided=Number.isFinite(date);
+      if(response.status===429)error.kind='rate';
+      if(error.retryAfterProvided||error.kind==='rate')error.retryAt=new Date(Math.max(Date.now()+1000,Number.isFinite(date)?date:Date.now()+60000)).toISOString();
     }else if(response.status>=500)error.kind='temporary';
     return error;
   }
@@ -132,7 +134,7 @@
         method:'POST',credentials:'include',headers:{'content-type':'application/json','x-csrftoken':decodeURIComponent(csrf),'x-requested-with':'XMLHttpRequest'},
         body:JSON.stringify({lang:problem.langSlug||'python3',question_id:String(problem.id),typed_code:code,data_input:input})
       });
-      if(!response.ok)throw responseError(response,`LeetCode Run Code unavailable (${response.status}); no judged submission was sent`,{checkpoint:officialPassed?snapshot(stage,input,'',true):undefined});
+      if(!response.ok)throw responseError(response,`LeetCode Run Code unavailable (${response.status}); no judged submission was sent`,{kind:response.status===403?'preflight-forbidden':undefined,checkpoint:officialPassed?snapshot(stage,input,'',true):undefined});
       const result=await response.json();runId=result.interpret_id||result.interpretId;
       if(invalid(result))return {ok:false,invalidInput:true,feedback:'LeetCode rejected the custom input format or constraints'};
       if(!runId)throw Error('LeetCode Run Code did not return a run id; no judged submission was sent');
@@ -140,7 +142,7 @@
       for(let attempt=0;attempt<25;attempt++){
         await wait(Math.min(3000,1000+attempt*1000));
         const response=await judgeFetch(`/submissions/detail/${runId}/check/`,{credentials:'include',headers:{'x-requested-with':'XMLHttpRequest'}}).catch(error=>{error.checkpoint=snapshot(stage,input,String(runId),officialPassed);throw error;});
-        if(!response.ok)throw responseError(response,`LeetCode Run Code result unavailable (${response.status}); no judged submission was sent`,{checkpoint:snapshot(stage,input,String(runId),officialPassed)});
+        if(!response.ok)throw responseError(response,`LeetCode Run Code result unavailable (${response.status}); no judged submission was sent`,{kind:response.status===403?'preflight-forbidden':undefined,checkpoint:snapshot(stage,input,String(runId),officialPassed)});
         const judged=await response.json();
         if(invalid(judged))return {ok:false,invalidInput:true,feedback:'LeetCode rejected the generated custom inputs'};
         if(judged.state!=='SUCCESS')continue;
@@ -187,7 +189,7 @@
       method:'POST',credentials:'include',headers:{'content-type':'application/json','x-csrftoken':decodeURIComponent(csrf),'x-requested-with':'XMLHttpRequest'},
       body:JSON.stringify({lang:problem.langSlug||'python3',question_id:String(problem.id),typed_code:code})
     });
-    if(!response.ok)throw responseError(response,`LeetCode submission failed (${response.status})`,{submissionSent:response.status===429?false:undefined});
+    if(!response.ok)throw responseError(response,`LeetCode submission failed (${response.status})`,{kind:response.status===403?'submit-forbidden':undefined,submissionSent:[403,429].includes(response.status)?false:undefined});
     const submitted=await response.json(),submissionId=submitted.submission_id||submitted.submissionId;
     if(!submissionId)throw Error('LeetCode did not return a submission id');
     await chrome.runtime.sendMessage?.({type:'leetcode-submission-started',slug:problem.titleSlug,submissionId:String(submissionId),username:user.username});

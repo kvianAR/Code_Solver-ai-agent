@@ -226,7 +226,10 @@ test('review, retry and provider endpoint settings reject unsafe or invalid valu
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'practice-config-'));
   try{
     const store=new Store(dir),config=store.state.config;
-    for(const change of [{reviewBeforeSubmit:'yes'},{automaticRetryMinutes:0},{automaticRetryMinutes:241},{groqBaseUrl:'http://cloud.example/v1'},{groqBaseUrl:'https://secret@api.groq.com/v1'}])assert.throws(()=>validateConfig({...config,...change}));
+    assert.equal(validateConfig(config).submissionPacing,'off');
+ assert.equal(validateConfig({...config,submissionPacing:'custom',submissionGapMinutes:40}).submissionGapMinutes,40);
+ for(const change of [{submissionPacing:'random'},{submissionGapMinutes:0},{submissionSkillLevel:'expert'}])assert.throws(()=>validateConfig({...config,...change}));
+ for(const change of [{reviewBeforeSubmit:'yes'},{automaticRetryMinutes:0},{automaticRetryMinutes:241},{groqBaseUrl:'http://cloud.example/v1'},{groqBaseUrl:'https://secret@api.groq.com/v1'}])assert.throws(()=>validateConfig({...config,...change}));
     assert.equal(validateConfig({...config,reviewBeforeSubmit:true,automaticRetryMinutes:30,groqBaseUrl:'http://127.0.0.1:3011/v1'}).automaticRetryMinutes,30);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
@@ -240,6 +243,35 @@ test('setup diagnostics stay authenticated and do not make provider calls',async
   assert.equal(response.status,200);const result=await response.json();
   assert.equal(result.version,SERVER_VERSION);assert.ok(result.checks.some(c=>c.id==='syntax'&&c.ok));
   assert.ok(!JSON.stringify(result).includes(store.state.adminToken));assert.deepEqual(store.state.usage,{});
+});
+
+test('saved models on one endpoint follow priority with encrypted credentials and skip unavailable entries',async t=>{
+  const calls=[];
+  const {store,platform,agent}=fixture(t,{complete:async(_id,key,model)=>{
+    calls.push(model);
+    if(model==='first')throw Object.assign(Error('Model unavailable'),{kind:'temporary'});
+    assert.equal(key,'second-secret');
+    return {text:JSON.stringify({code:'class Solution: pass',approach:'stack'}),tokens:40};
+  }});
+  store.state.config.leetcode.enabled=true;
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port+'/api/';
+  const headers={Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'};
+  const post=(route,data)=>fetch(base+route,{method:'POST',headers,body:JSON.stringify(data)});
+  const url='https://openrouter.ai/api/v1';
+  const entry=(model,priority,key)=>({label:model,baseUrl:url,model,priority,key});
+  assert.equal((await post('model-entry',entry('fallback',null,'second-secret'))).status,200);
+  const first=await (await post('model-entry',entry('first',1,'first-secret'))).json();
+  assert.equal((await post('model-entry',{...entry('first',1,''),id:first.id,baseUrl:'https://another.example/v1'})).status,400);
+  const state=await (await fetch(base+'state',{headers})).text();
+  assert.ok(!state.includes('first-secret')&&!state.includes('second-secret'));
+  const problem={title:'Example',titleSlug:'example',statement:'Return a string',starterCode:'class Solution: pass'};
+  const result=await post('leetcode/solve',{problem,automatic:true,sessionId:'automatic:test'});
+  assert.equal(result.status,200,await result.clone().text());
+  assert.deepEqual(calls,['first','fallback']);
+  assert.equal((await result.json()).approach,'stack');
 });
 
 test('learning stages use session budgets and do not expose a solution on a hint request',async t=>{

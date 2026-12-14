@@ -24,6 +24,27 @@ test('Retry-After seconds and HTTP dates survive bridge serialization without ra
   const error=bridgeError(response,'failed');assert.equal(error.kind,'rate');assert.equal(error.retryAt,response.retryAt);
  }
 });
+test('Run Code 403 carries its access failure and Retry-After through the bridge',async()=>{
+ const b=bridge(url=>url==='/graphql/'?ok({data:{userStatus:{isSignedIn:true,username:'Student'}}}):{ok:false,status:403,headers:{get:()=> '1800'}});
+ const response=await b.send();
+ assert.equal(bridgeError(response,'failed').kind,'preflight-forbidden');
+ assert.equal(response.retryAt,'2026-10-28T06:30:00.000Z');
+ assert.equal(b.requests.filter(r=>r.url.includes('/interpret_solution/')).length,1);
+});
+test('a submit POST 403 is a refusal but a 403 while reading the judge is still uncertain',async()=>{
+ for(const atSubmit of [true,false]){
+  const b=bridge(url=>{
+   if(url==='/graphql/')return ok({data:{userStatus:{isSignedIn:true,username:'Student'}}});
+   if(url.endsWith('/submit/')&&!atSubmit)return ok({submission_id:'submitted'});
+   return {ok:false,status:403,headers:{get:()=> '1800'}};
+  });
+  const result=await b.send({type:'leetcode-submit'});
+  assert.equal(result.ok,false);
+  assert.equal(result.submissionSent,atSubmit?false:undefined);
+  assert.equal(result.kind,atSubmit?'submit-forbidden':undefined);
+  if(atSubmit)assert.equal(result.retryAt,'2026-10-28T06:30:00.000Z');
+ }
+});
 test('judge-result 429 resumes its saved run ID instead of posting Run Code twice, even in a fresh tab',async()=>{
  const first=bridge(url=>url==='/graphql/'?ok({data:{userStatus:{isSignedIn:true,username:'Student'}}}):url.includes('/interpret_solution/')?ok({interpret_id:'pending-run'}):limited('90'));
  const response=await first.send();assert.equal(response.kind,'rate');assert.equal(response.checkpoint.runId,'pending-run');assert.equal(response.checkpoint.stage,'examples');

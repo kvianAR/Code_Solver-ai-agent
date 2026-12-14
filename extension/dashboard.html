@@ -19,10 +19,6 @@
 <button data-page="contests">⚑ &nbsp; LeetCode contests</button>
 <button data-page="history">↗ &nbsp; Solution history</button>
 <button data-page="learn">◇ &nbsp; Learning mode</button>
-<button data-page="practice">✓ &nbsp; My practice</button>
-<button data-page="notebook">▤ &nbsp; Mistake notebook</button>
-<button data-page="interview">◷ &nbsp; Mock interview</button>
-<button data-page="revision">↻ &nbsp; Revision quizzes</button>
 <button data-page="weekly">▦ &nbsp; Weekly report</button>
 <button data-page="settings">⚙ &nbsp; Settings & keys</button>
 </nav>
@@ -111,8 +107,7 @@
 <small id="token-budget">Budget</small>
 </article>
 </div>
-<div class="card" style="margin-top:16px"><h2>Your next focus</h2><p id="practice-focus">Topic recommendations appear after recorded practice.</p><small id="revision-due"></small></div>
-<div class="card" style="margin-top:16px"><h2>Connection health and recovery</h2><p id="installed-version-health" class="muted" aria-live="polite"></p><div id="connection-health" class="stack" aria-live="polite"></div><div class="checks"><button id="health-check" type="button">Check all connections</button><button id="health-reconnect" type="button">Reconnect agent</button><button id="apply-installed-update" type="button">Apply installed extension update</button><button id="live-report-download" type="button">Download live check report</button></div><p id="wake-recovery" class="muted"></p><p class="muted">Startup, network recovery and LeetCode page loads check missed work. Late-day alerts warn at 60 and 15 minutes remaining. Chrome must be running for browser alerts. Stop/pause remains under your control.</p></div>
+<div class="card" style="margin-top:16px"><h2>Connection health and recovery</h2><p id="installed-version-health" class="muted" aria-live="polite"></p><div id="connection-health" class="stack" aria-live="polite"></div><div class="checks"><button id="health-check" type="button">Check all connections</button><button id="health-reconnect" type="button">Reconnect agent</button></div><p id="wake-recovery" class="muted"></p><p class="muted">Startup, network recovery and LeetCode page loads check missed work. Late-day alerts warn at 60 and 15 minutes remaining. Chrome must be running for browser alerts. Stop/pause remains under your control.</p></div>
 <div class="card" style="margin-top:16px"><h2>Daily work has priority</h2><p id="protected-daily-budget"></p><p class="muted">Manual learning and interviews cannot spend the protected allowance. Estimates cover planned drafts; retries may need a higher budget.</p><small id="provider-recovery"></small></div>
 <div class="card" style="margin-top:16px"><h2>AI usage and cost</h2><div id="usage-breakdown"></div><p class="muted">USD estimates use your entered model prices. Unknown prices are not treated as free. Failed or unreported calls retain their maximum token reservation. Provider billing is the source of truth.</p></div>
 <div class="card" style="margin-top:16px">
@@ -197,36 +192,24 @@
 <div class="checks"><button type="button" data-learn="hint">Get a hint</button><button type="button" data-learn="approach">Explain the approach</button><button type="button" data-learn="solution">Reveal full solution</button></div>
 <label>Your attempt<textarea id="learn-code" rows="12" spellcheck="false" placeholder="Paste your code for a review"></textarea></label><button type="button" data-learn="review">Review my code</button><button type="button" data-learn="compare">Compare my approach</button><div id="learn-output" aria-live="polite"></div></div>
 </section>
-<section class="page" id="page-practice" hidden>
-<div class="page-title"><div><span class="eyebrow">YOUR OWN ATTEMPTS</span><h1>Independent practice.</h1><p>Self-reported practice results stay separate from AI-assisted LeetCode acceptances.</p></div></div>
-<div class="card"><label>History account<input id="study-account" placeholder="LeetCode username"></label><button id="study-refresh" type="button">Load practice history</button><p id="independent-score"></p><p id="assisted-score"></p></div>
-<form id="practice-attempt" class="card"><button id="practice-load" type="button">Load current question</button><h2 id="practice-title">No question loaded</h2><label>Your attempt or notes<textarea id="practice-code" rows="8" spellcheck="false"></textarea></label><div class="checks"><label><input id="practice-solved" type="checkbox"> I solved this question</label><label><input id="practice-no-ai" type="checkbox"> I used no AI help for this attempt</label></div><p class="muted">App-recorded hints, reviews or solutions prevent the attempt from being labelled independent. Outside assistance remains self-reported. This does not create a LeetCode Accepted result.</p><button class="primary">Save practice result</button></form><div id="practice-records" class="stack"></div>
-</section>
-<section class="page" id="page-notebook" hidden>
-<div class="page-title"><div><span class="eyebrow">LEARN FROM FAILURES</span><h1>Mistake notebook.</h1><p>Algorithm failures are recorded separately from provider outages and invalid generated inputs.</p></div></div>
-<div class="card"><button id="notebook-refresh" type="button">Refresh notebook</button><button id="notebook-import" type="button">Import past extension mistakes</button><p class="muted">Uses the account selected under My practice, or the current signed-in account.</p></div><div id="mistake-records" class="stack"></div><button id="notebook-more" type="button" class="quiet" hidden>Show older notes</button>
-</section>
-<section class="page" id="page-interview" hidden>
-<div class="page-title"><div><span class="eyebrow">TIMED PRACTICE</span><h1>Mock interview.</h1><p>The server keeps the deadline across reloads. Hints are limited; AI feedback is a separate explicit request.</p></div></div>
-<form id="interview-start" class="card"><div class="form-grid"><label>Minutes<input name="minutes" type="number" min="10" max="90" value="30" required></label><label>Allowed hints<input name="hintLimit" type="number" min="0" max="5" value="1" required></label></div><button class="primary">Start with current question</button></form>
-<div id="interview-workspace" class="card" hidden><h2 id="interview-title"></h2><strong id="interview-timer"></strong><p id="interview-status"></p><label>Your solution<textarea id="interview-code" rows="14" spellcheck="false"></textarea></label><small>Draft autosaves after a short typing pause. The timer does not pause.</small><div class="checks"><button id="interview-hint" type="button">Use one hint</button><button id="interview-finish" type="button">Finish interview</button><button id="interview-feedback" type="button">Request AI feedback</button></div><div id="interview-result" aria-live="polite"></div><p class="muted">Feedback does not execute your code or certify correctness. Follow-up questions and rubric scores are AI assessments.</p></div>
-</section>
-<section class="page" id="page-revision" hidden>
-<div class="page-title"><div><span class="eyebrow">RECALL YOUR OWN MISTAKES</span><h1>Revision quizzes.</h1><p>Unresolved mistakes come first. Recall the failure type, then reveal your saved explanation. These quizzes never count as daily judge acceptances.</p></div></div>
-<div class="card"><label>History account<input id="revision-account" autocomplete="off" maxlength="40"></label><button id="revision-load" type="button">Load due quizzes</button><p id="revision-summary" class="muted">Choose an account to load its notebook.</p></div><div id="revision-questions" class="stack"></div><div id="revision-feedback" class="card" hidden aria-live="polite"></div>
-</section>
 <section class="page" id="page-weekly" hidden>
-<div class="page-title"><div><span class="eyebrow">LAST SEVEN LOCAL DAYS</span><h1>Your weekly report.</h1><p>Daily judge results, independent practice and notebook recall stay separate. Missing records are shown as unknown.</p></div></div>
+<div class="page-title"><div><span class="eyebrow">LAST SEVEN LOCAL DAYS</span><h1>Your weekly report.</h1><p>Daily judge results and practice activity for the last seven days.</p></div></div>
 <div class="card"><label>History account<input id="weekly-account" autocomplete="off" maxlength="40"></label><div class="checks"><button id="weekly-load" type="button">Load weekly report</button><button id="weekly-download" type="button" disabled>Download report</button></div></div><div id="weekly-report" class="stack" aria-live="polite"></div>
 </section>
 <section class="page" id="page-settings" hidden>
 <div class="page-title">
 <div>
 <span class="eyebrow">YOUR AGENT, YOUR SETTINGS</span>
-<h1>Make it work your way.</h1>
-<p>Changes are also editable in config.json for a fresh installation.</p>
+<h1>Settings</h1>
+
 </div>
 </div>
+<section class="card" aria-labelledby="model-heading">
+<div class="task-head"><h2 id="model-heading">AI models</h2><button id="add-model" type="button" class="quiet">Add model</button></div>
+<p class="muted">Lower numbers run first. Leave priority blank for fallback or enter 0 to disable an entry.</p>
+<div id="new-model"></div>
+<div id="provider-cards" class="stack"></div>
+</section>
 <form id="settings-form" class="card">
 <h2>Daily schedule & solving</h2>
 <div class="form-grid">
@@ -248,17 +231,21 @@
 </label>
 <label>Max AI drafts per question<input name="maxAttempts" type="number" min="1" max="8" required>
 </label>
+<label>Automatic submission pacing<select name="submissionPacing">
+<option value="off">Off · submit when ready</option>
+<option value="auto">Auto · by difficulty and skill level</option>
+<option value="custom">Custom · fixed gap</option>
+</select></label>
+<label id="submission-gap-field">Submission gap (minutes)<input name="submissionGapMinutes" type="number" min="5" max="180" value="40" required></label>
+<label id="submission-level-field">Practice level<select name="submissionSkillLevel">
+<option value="beginner">Beginner</option>
+<option value="intermediate">Intermediate</option>
+<option value="advanced">Advanced</option>
+</select></label>
+<small id="submission-window" aria-live="polite"></small>
 <label>Retry interval (minutes)<input name="automaticRetryMinutes" type="number" min="15" max="240" value="60" required></label>
 <label>Daily token budget<input name="dailyTokenBudget" type="number" min="1000" max="1000000" required>
 </label>
-<label>Provider order<select name="providerOrder">
-<option value="groq,gemini,coarena">Groq → Gemini → Coarena</option>
-<option value="groq,coarena">Groq → Coarena</option>
-<option value="coarena">Only Coarena · no fallback</option>
-<option value="gemini,groq,coarena">Gemini → Groq → Coarena</option>
-</select>
-</label>
-<label>Groq endpoint<input name="groqBaseUrl" type="url" value="https://api.groq.com/openai/v1" required><small>Use the default for direct Groq. A local proxy can use http://127.0.0.1:3011/v1.</small></label>
 <label>Notification webhook (optional)<input name="notificationWebhook" type="url" placeholder="https://your-notification-service/... ">
 </label>
 </div>
@@ -288,39 +275,13 @@
 <pre>npm run background:install</pre>
 <small>This requires the Mac administrator password. It wakes from sleep; it cannot run while fully powered off.</small>
 </div>
-<div id="provider-cards" class="stack">
-</div>
-<form id="reliability-settings" class="card"><h2>Protect daily completion</h2><div class="form-grid"><label>Reserved tokens per remaining daily question<input name="dailyReservePerQuestion" type="number" min="1000" max="100000" required></label><label>Provider cooldown (seconds)<input name="providerCooldownSeconds" type="number" min="30" max="1800" required></label></div><p class="muted">The full accepted count remains mandatory. Already-solved QOTD or three failed approaches allow a replacement. Optional work waits when the daily allowance is needed.</p><button class="primary">Save reliability controls</button></form>
-<form id="local-ai-settings" class="card"><h2>Local AI: Ollama or LM Studio</h2><div class="checks"><label><input name="enabled" type="checkbox"> Enable an already installed local model</label><label><input name="cloudFallback" type="checkbox"> Allow cloud fallback</label></div><div class="form-grid"><label>Runtime<select name="backend"><option value="ollama">Ollama</option><option value="lmstudio">LM Studio</option></select></label><label>Loopback server URL<input name="baseUrl" type="url" required></label><label>Installed model<input name="model" list="local-model-list"><datalist id="local-model-list"></datalist></label><label>Provider preference<select name="preference"><option value="local-first">Local first</option><option value="cloud-first">Cloud first</option></select></label><label>Optional local API key<input name="key" type="password" autocomplete="off" placeholder="Leave blank to keep existing key"></label></div><div class="checks"><button class="primary">Save local AI</button><button id="local-models" type="button">Save and load installed models</button><button id="local-test" type="button">Test local JSON and syntax</button></div><p id="local-ai-result" class="muted"></p><p class="muted">No models are downloaded automatically. Local inference uses your Mac. Cloud fallback sends problem data to your configured cloud provider. With fallback off, an unavailable local model can block daily work. Disabling Local AI restores normal cloud routing.</p></form>
+<form id="reliability-settings" class="card"><h2>Protect daily completion</h2><div class="form-grid"><label>Reserved tokens per remaining daily question<input name="dailyReservePerQuestion" type="number" min="1000" max="100000" required></label><label>Provider cooldown (seconds)<input name="providerCooldownSeconds" type="number" min="30" max="1800" required></label></div><p class="muted">The full accepted count remains mandatory. Already accepted QOTD is excluded from the daily queue. Optional work waits when the daily allowance is needed.</p><button class="primary">Save reliability controls</button></form>
 <form id="advanced-settings" class="card"><h2>Practice and spending controls</h2>
 <div class="checks"><label><input type="checkbox" name="additionalChecks"> Check generated boundary inputs with LeetCode</label><label><input type="checkbox" name="adaptivePractice"> Prefer weak topics and spaced revision</label></div>
 <div class="form-grid"><label>Tokens per session<input name="sessionTokenBudget" type="number" min="1000" max="1000000" required></label><label>AI calls per session<input name="maxSessionCalls" type="number" min="1" max="1000" required></label><label>Daily estimated USD limit (0 disables)<input name="dailyCostBudgetUSD" type="number" min="0" max="10000" step="0.01" required></label>
 <label>Groq input USD / million tokens<input name="groqInput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Groq output USD / million tokens<input name="groqOutput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Gemini input USD / million tokens<input name="geminiInput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Gemini output USD / million tokens<input name="geminiOutput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Coarena input USD / million tokens<input name="coarenaInput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Coarena output USD / million tokens<input name="coarenaOutput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label></div>
 <p class="muted">Enter prices for the selected models. A daily cost limit requires known prices for the provider being called. Additional cases are generated suggestions; passing them cannot prove hidden-test correctness.</p><button class="primary">Save practice controls</button></form>
-<div class="card"><h2>Backups and diagnostics</h2><div class="checks"><button id="export-backup" type="button">Export settings and history</button><label>Restore a backup<input id="restore-file" type="file" accept=".json,application/json"></label><button id="restore-backup" type="button">Restore selected backup</button><button id="support-report" type="button">Export diagnostic report</button></div><p class="muted">Exports omit provider keys, login cookies and connection tokens. Restoring merges history, keeps current credentials and pauses Auto Mode. Diagnostic reports also omit account names, statements and source code.</p></div>
-<div class="card"><h2>Safe updates and rollback</h2><label>Release ZIP<input id="update-file" type="file" accept=".zip,application/zip"></label><button id="prepare-update" type="button">Check selected release</button><p id="update-plan">Select a release you trust. Compatibility, source syntax and required assets are checked before installation. A private restore point is saved. Authenticated startup checks must pass or the previous code is restored.</p><button id="install-update" type="button" hidden>Install checked release</button><div class="checks"><button id="list-rollbacks" type="button">Load restore points</button><select id="rollback-id" aria-label="Restore point"></select><button id="rollback-update" type="button">Restore selected code version</button></div><p id="update-status" aria-live="polite"></p></div>
 <p id="provider-fallback" class="muted">No provider has generated a solution yet.</p>
-<form id="platform-form" class="card">
-<h2>Question platform</h2>
-<p>Built-in sandbox includes a foundations-to-advanced roadmap. Connect your own API for real daily questions and contests.</p>
-<div class="form-grid">
-<label>Platform<select name="type">
-<option value="sandbox">Built-in test sandbox</option>
-<option value="http">My test platform API</option>
-</select>
-</label>
-<label>Solution style for owned tests<select name="ownedSolutionStyle">
-<option value="natural">Natural explanation &amp; readable code</option>
-<option value="direct">Concise explanation &amp; code</option>
-</select>
-</label>
-<label>API base URL<input name="baseUrl" placeholder="https://my-platform.example/api">
-</label>
-<label>Platform API key (optional)<input name="key" type="password" autocomplete="off" placeholder="Leave blank to keep existing key">
-</label>
-</div>
-<button class="primary">Save platform</button>
-</form>
 <button id="disconnect" class="quiet">Disconnect this browser</button>
 </section>
 </div>
@@ -328,7 +289,6 @@
 </main>
 <script src="connection.js"></script>
 <script src="practice-plan.js"></script>
-<script src="portable-data.js"></script>
 <script src="failure-guide.js"></script>
 <script src="practice-metrics.js"></script>
 <script src="manual-progress.js"></script>

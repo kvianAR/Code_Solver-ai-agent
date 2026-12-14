@@ -8,8 +8,29 @@ export function validateConfig(input) {
   }
   c.models={coarena:'claude-fable-5-2',...c.models};
   c.providerPricing={coarena:null,...c.providerPricing};
+  c.modelRouting ??= false;
+  c.modelEntries ??= {};
+  c.modelPriorities ??= {};
+  if(typeof c.modelRouting!=='boolean')throw Error('Invalid model routing');
+  for(const [id,entry] of Object.entries(c.modelEntries)){
+    if(!/^model-[a-f0-9]{32}$/.test(id)||!entry||typeof entry.label!=='string'||!entry.label.trim()||entry.label.length>80||
+      typeof entry.model!=='string'||!/^[a-zA-Z0-9._:/-]{1,200}$/.test(entry.model))throw Error('Invalid model entry');
+    const url=new URL(entry.baseUrl);
+    if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.hostname==='localhost'||url.hostname.endsWith('.localhost'))throw Error('Use an HTTPS API base URL without credentials or query parameters');
+    entry.baseUrl=url.href.replace(/\/+$/,'');
+  }
+  for(const [id,rank] of Object.entries(c.modelPriorities)){
+    if(!(['groq','gemini','coarena'].includes(id)||Object.hasOwn(c.modelEntries,id))||
+      (rank!==null&&(!Number.isSafeInteger(rank)||rank<0)))throw Error('Invalid model priority');
+  }
   c.reviewBeforeSubmit ??= false;
   c.automaticRetryMinutes ??= 60;
+  c.submissionPacing ??= 'off';
+  c.submissionGapMinutes ??= 40;
+  c.submissionSkillLevel ??= 'intermediate';
+  if(!['off','auto','custom'].includes(c.submissionPacing))throw Error('Invalid submission pacing mode');
+  if(!Number.isInteger(c.submissionGapMinutes)||c.submissionGapMinutes<5||c.submissionGapMinutes>180)throw Error('Submission gap must be 5–180 minutes');
+  if(!['beginner','intermediate','advanced'].includes(c.submissionSkillLevel))throw Error('Invalid practice skill level');
   c.groqBaseUrl ??= 'https://api.groq.com/openai/v1';
   c.additionalChecks ??= true;c.adaptivePractice ??= true;
   c.sessionTokenBudget ??= 300000;c.maxSessionCalls ??= 32;c.dailyCostBudgetUSD ??= 0;

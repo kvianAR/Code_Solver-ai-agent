@@ -1,5 +1,5 @@
 import {diagnostics} from './diagnostics.mjs';
-import {providerOrder,providerAvailable,localModels} from './local-ai.mjs';
+import {providerOrder,providerAvailable,providerModel,localModels} from './local-ai.mjs';
 import {listModels} from './providers.mjs';
 
 export function dailyProtection(store,date){
@@ -25,11 +25,11 @@ export async function dailyReadiness(store,date){
   const basic=await diagnostics(store),c=store.state.config,protection=dailyProtection(store,date);
   const candidates=providerOrder(c).filter(p=>providerAvailable(store,p));
   const catalogs=[];
-  for(const provider of candidates.filter(p=>p!=='local')){try{const models=await listModels(provider,store.secret(provider),{...c,requestTimeoutSeconds:5});catalogs.push({id:provider+'-catalog',ok:models.includes(c.models[provider]),message:`${provider}: model catalog checked`,action:'Check the selected model and provider access'});}catch{catalogs.push({id:provider+'-catalog',ok:false,message:`${provider}: catalog check unavailable`,action:'Check provider connectivity; generation may still be retried'});}}
+  for(const provider of candidates.filter(p=>p!=='local').slice(0,c.modelRouting?3:Infinity)){try{const models=await listModels(provider,store.secret(provider),{...c,requestTimeoutSeconds:5});catalogs.push({id:provider+'-catalog',ok:models.includes(providerModel(c,provider)),message:`${provider}: model catalog checked`,action:'Check the selected model and provider access'});}catch{catalogs.push({id:provider+'-catalog',ok:false,message:`${provider}: catalog check unavailable`,action:'Check provider connectivity; generation may still be retried'});}}
   const checks=[...basic.checks.filter(row=>['server','syntax'].includes(row.id)),
-    {id:'provider',ok:candidates.length>0,message:candidates.length?'A configured provider is available':'No configured provider is available',action:'Check keys, local model settings and provider cooldowns'},
+    {id:'provider',ok:candidates.length>0,message:candidates.length?'A configured provider is available':'No configured provider is available',action:'Check saved API keys, models and provider cooldowns'},
     {id:'budget',ok:c.dailyTokenBudget-(store.state.usage[date]?.tokens||0)>=Math.max(protection.tokens,protection.remaining*((c.maxOutputTokens||4096)+1)),message:`${protection.tokens} tokens protected for ${protection.remaining} remaining daily questions`,action:'Increase the daily budget if automatic work is blocked'}];
-  if(c.localAI?.enabled){try{const models=await localModels(c,store.secret('local'));catalogs.push({id:'local-model',ok:models.includes(c.localAI.model),message:'Local model catalog checked',action:'Choose an installed model or allow cloud fallback'});}catch{catalogs.push({id:'local-model',ok:false,message:'Local model service is unavailable',action:'Start Ollama/LM Studio or allow cloud fallback'});}}
+  if(!c.modelRouting&&c.localAI?.enabled){try{const models=await localModels(c,store.secret('local'));catalogs.push({id:'local-model',ok:models.includes(c.localAI.model),message:'Local model catalog checked',action:'Choose an installed model or allow cloud fallback'});}catch{catalogs.push({id:'local-model',ok:false,message:'Local model service is unavailable',action:'Start Ollama/LM Studio or allow cloud fallback'});}}
   const ready=protection.remaining===0||checks.every(row=>row.ok)&&catalogs.some(row=>row.ok);
   checks.push(...catalogs);
   const result={date,checkedAt:new Date().toISOString(),checks,protection,ready,providerCheck:'Model catalog access checked without solution generation; generation quota is not guaranteed'};

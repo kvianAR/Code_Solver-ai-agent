@@ -3,8 +3,13 @@ export function localBase(config){
   if(!['http:','https:'].includes(url.protocol)||!['127.0.0.1','localhost','[::1]'].includes(url.hostname)||url.username||url.password||url.search||url.hash)throw Error('Local AI must use a loopback URL without credentials');
   return url.href.replace(/\/$/,'');
 }
-export function providerModel(config,provider){return provider==='local'?config.localAI.model:config.models[provider];}
+export function providerModel(config,provider){return provider==='local'?config.localAI.model:config.modelEntries?.[provider]?.model||config.models[provider];}
 export function providerOrder(config,avoid=''){
+  if(config.modelRouting){
+    const entries=[...new Set([...config.providerOrder,'groq','gemini','coarena',...Object.keys(config.modelEntries||{})])];
+    return entries.filter(id=>config.modelPriorities?.[id]!==0).sort((a,b)=>
+      (config.modelPriorities?.[a]??Infinity)-(config.modelPriorities?.[b]??Infinity));
+  }
   if(config.providerOrder.length===1&&config.providerOrder[0]==='coarena')return ['coarena'];
   let order=[...config.providerOrder];
   if(config.localAI?.enabled){

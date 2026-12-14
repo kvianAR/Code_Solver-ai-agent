@@ -33,7 +33,7 @@ async function autoConnect(){
 }
 function toast(message){$('#toast').textContent=message;$('#toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').hidden=true,6000);}
 async function api(route,body,method){
-  const r=await fetch(connection.url+'/api/'+route,{method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+connection.token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(['provider-test','learning','interviews/feedback','local-ai/test'].includes(route)?180000:30000)});
+  const r=await fetch(connection.url+'/api/'+route,{method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+connection.token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(['provider-test','learning'].includes(route)?180000:30000)});
   const value=await r.json();if(!r.ok)throw Error(value.error||'Request failed');return value;
 }
 async function loadConnection(){
@@ -74,7 +74,13 @@ function render(){
   $('#live-session-status').textContent=stopping?'Stopping session':activeRunId?`${active?.mode==='manual'?'Manual':'Automatic'} session running`:leetcodeSession?.status==='unavailable'?'LeetCode login check unavailable':leetcodeSession?.status==='signed-out'?'Sign in to LeetCode in this browser profile':leetcodeAccount?`Last verified: ${leetcodeAccount}`:'LeetCode login not yet checked';
   $('#live-session-help').textContent=c.leetcode?.enabled&&!extension?'Open the Practice Ex. extension in your signed-in browser to run account submissions.':`Automatic: ${c.dailyStartTime} every day. Drafts pass syntax and LeetCode example tests before a judged submission.`;
   $('#daily-diagnosis').textContent=(extension&&c.leetcode?.enabled?(dailyDiagnostic?.message||'Waiting for the next scheduler check.'):'Browser schedule diagnostics appear in the extension dashboard.')+(nextTargetChanged?` Current allotment: ${c.dailyQuestionCount} questions.`:'');
-  $('#next-retry').textContent=dailyDiagnostic?.nextRetryAt?`Next retry: ${esc(formatDate(dailyDiagnostic.nextRetryAt,{hour:'2-digit',minute:'2-digit'}))} · ${c.timezone}`:'';
+  const nextQuestion=liveRun?.nextSubmissionAt&&liveRun.tasks.find(t=>t.problem?.titleSlug===liveRun.currentQuestion);
+  if(nextQuestion){
+    const time=formatDate(liveRun.nextSubmissionAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+    $('#daily-status').textContent=c.autoMode?'Next submission · '+time:'Auto paused';
+    $('#daily-diagnosis').textContent='Next question: '+nextQuestion.problem.title+' · '+(nextQuestion.problem.difficulty||'Difficulty unavailable');
+  }
+  $('#next-retry').textContent=!nextQuestion&&dailyDiagnostic?.nextRetryAt?`Next retry: ${esc(formatDate(dailyDiagnostic.nextRetryAt,{hour:'2-digit',minute:'2-digit'}))} · ${c.timezone}`:'';
   $('#retry-daily').hidden=!extension||!c.leetcode?.enabled||!leetcodeAccount||!['blocked','failed','stopped','interrupted'].includes(liveRun?.status);
   const manual=Object.values(leetcodeRuns).filter(r=>r.mode==='manual'&&r.date===state.today&&r.username?.toLowerCase()===leetcodeAccount.toLowerCase()).sort((a,b)=>b.startedAt.localeCompare(a.startedAt))[0];
   manualProgress.render($('#manual-section'),c.leetcode?.enabled?manual:null,manualLaunch?.account===leetcodeAccount?manualLaunch:null);
@@ -91,21 +97,145 @@ function render(){
     const sessions=Object.values(leetcodeRuns).filter(historyMatches).sort((a,b)=>b.startedAt.localeCompare(a.startedAt));
     $('#history').innerHTML=sessions.map(r=>`<article class="card" data-run-id="${esc(r.id)}"><div class="task-head"><h2>${r.mode==='manual'?'Manual':'Automatic'} · ${esc(formatDate(r.startedAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}</h2>${pill(r.status,['failed','blocked','interrupted'].includes(r.status)?'error':'')}</div><small>${r.tasks.filter(t=>['ready','accepted'].includes(t.status)).length}/${r.target||c.dailyQuestionCount} accepted · ${esc(r.username||'account unknown')}</small>${r.skipCount?`<p class="muted">${r.skipCount}/3 questions skipped today. Replacements must be untouched Easy questions.</p>`:''}${r.qotdDisposition?`<p class="muted">${r.qotdDisposition==='already-accepted'?'QOTD was already solved; the allotted count uses other questions.':'QOTD was replaced after three unsuccessful approaches or draft preparation attempts.'}</p>`:''}${r.nextRetryAt&&r.status==='retrying'?`<p class="muted">Automatic retry: ${esc(formatDate(r.nextRetryAt,{hour:'2-digit',minute:'2-digit',second:'2-digit'}))}</p>`:''}${r.feedback?`<p class="error-text">${esc(r.feedback)}</p>`:''}<div class="task-grid">${r.tasks.map(taskCard).join('')}</div></article>`).join('')||'<div class="card empty">Manual and automatic practice drafts will appear here.</div>';
   }
+  updateModelIndicators();
   if(!$('#page-settings').contains(document.activeElement))renderSettings();
 }
+function modelForm(id='',entry={},rank=null,provider={}){
+  const builtin=!!id&&!entry.baseUrl;
+  const configured=provider.configured;
+  return `<form class="model-form" data-model-id="${esc(id)}">
+    <div class="form-grid">
+      ${builtin?'':`<label>Label<input name="label" required maxlength="80" value="${esc(entry.label||'')}"></label>
+        <label>API base URL<input name="baseUrl" type="url" required placeholder="https://openrouter.ai/api/v1" value="${esc(entry.baseUrl||'')}"></label>`}
+      <label>Model ID<input name="model" required maxlength="200" list="models-${esc(id)}" value="${esc(provider.model||entry.model||'')}"><datalist id="models-${esc(id)}"></datalist></label>
+      <label>Priority<input name="priority" type="number" min="0" step="1" placeholder="Fallback" value="${rank??''}"></label>
+      <label>API key<input name="key" type="password" autocomplete="off" maxlength="1000" ${id?'':'required'} placeholder="${configured?'Saved · enter to replace':'Paste API key'}"></label>
+    </div>
+    ${id?'<p class="model-test-detail muted" hidden></p>':''}
+    <div class="checks"><button class="primary">Save model</button>
+      ${id?`<button type="button" data-model-action="test">Test</button><button type="button" data-model-action="catalog">Load models</button>
+        ${builtin?(configured?'<button type="button" data-model-action="clear">Clear key</button>':''):'<button type="button" data-model-action="remove">Remove</button>'}`:
+        '<button type="button" data-model-action="cancel">Cancel</button>'}
+    </div>
+  </form>`;
+}
+
+let modelListSignature='';
+function renderModelEntries(config){
+  const root=$('#provider-cards');
+  const entries=config.modelEntries||{},ranks=config.modelPriorities||{};
+  const ids=[...new Set([...config.providerOrder,'groq','gemini','coarena',...Object.keys(entries)])];
+  const priority=id=>config.modelRouting?ranks[id]??null:config.providerOrder.includes(id)?config.providerOrder.indexOf(id)+1:null;
+  ids.sort((a,b)=>(priority(a)||Infinity)-(priority(b)||Infinity));
+  const signature=JSON.stringify(ids.map(id=>[id,entries[id],priority(id),state.providers[id]]));
+  if(modelListSignature===signature||root.contains(document.activeElement))return;
+  const opened=new Set([...root.querySelectorAll('details[open]')].map(item=>item.dataset.entry));
+  root.innerHTML=ids.map(id=>{
+    const rank=priority(id),provider=state.providers[id]||{},label=entries[id]?.label||({groq:'Groq',gemini:'Gemini',coarena:'Coarena'}[id]);
+    return `<details class="model-entry" data-entry="${esc(id)}" ${opened.has(id)?'open':''}><summary><strong>${esc(label)}</strong> · ${esc(provider.model||'')} ${rank===0?'':`<span class="muted">· ${rank??'Fallback'}</span>`} <span class="model-status" role="status"></span></summary>${modelForm(id,entries[id],rank,provider)}</details>`;
+  }).join('');
+  modelListSignature=signature;
+  updateModelIndicators();
+}
+
+const modelTests=new Map();
+function updateModelIndicators(){
+  for(const row of $('#provider-cards').querySelectorAll('.model-entry')){
+    const id=row.dataset.entry,health=state.providerHealth?.[id],pending=modelTests.get(id);
+    const disabled=state.config.modelRouting&&state.config.modelPriorities?.[id]===0;
+    const configured=state.providers[id]?.configured;
+    const badge=row.querySelector('.model-status'),detail=row.querySelector('.model-test-detail');
+    const test=row.querySelector('[data-model-action="test"]');
+    let status='neutral',label=disabled?'Disabled':configured?'Untested':'Key needed',message='';
+    if(configured&&health?.status){
+      const ok=health.status==='working';
+      status=ok?'pass':'fail';label=ok?'Working':'Failed';
+      const checked=Date.parse(health.checkedAt);
+      const time=Number.isFinite(checked)?' · '+formatDate(checked,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
+      message=(ok?'Model responded successfully.':health.reason||'Model test failed.')+time;
+    }
+    if(disabled){status='neutral';label='Disabled';}
+    if(pending?.testing){status='pending';label='Testing…';message='Checking the saved endpoint, key and model.';}
+    else if(pending?.error&&pending.checkedAt===health?.checkedAt){
+      status='fail';label='Failed';message=pending.error;
+    }
+    if(badge.textContent!==label)badge.textContent=label;
+    badge.dataset.status=status;
+    if(detail.textContent!==message)detail.textContent=message;
+    detail.hidden=!message;
+    test.disabled=!!pending?.testing;
+    test.textContent=pending?.testing?'Testing…':'Test';
+  }
+}
+
+function modelPayload(form){
+  const f=form.elements;
+  return {id:form.dataset.modelId||undefined,label:f.label?.value.trim(),baseUrl:f.baseUrl?.value.trim(),
+    model:f.model.value.trim(),priority:f.priority.value===''?null:Number(f.priority.value),key:f.key.value.trim()};
+}
+
+$('#add-model').addEventListener('click',()=>{
+  const root=$('#new-model');
+  if(!root.firstChild)root.innerHTML=modelForm();
+  root.querySelector('input').focus();
+});
+$('#model-heading').closest('section').addEventListener('submit',event=>{
+  event.preventDefault();
+  const form=event.target;
+  action(async()=>{
+    await api('model-entry',modelPayload(form));modelTests.delete(form.dataset.modelId);form.elements.key.value='';
+    if(!form.dataset.modelId)$('#new-model').replaceChildren();
+    else document.activeElement?.blur();
+  });
+});
+$('#model-heading').closest('section').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-model-action]');
+  if(!button)return;
+  const kind=button.dataset.modelAction,form=button.closest('form'),id=form.dataset.modelId;
+  if(kind==='cancel'){$('#new-model').replaceChildren();return;}
+  if((kind==='remove'||kind==='clear')&&!confirm(kind==='remove'?'Remove this model and its saved key?':'Clear this saved key?'))return;
+  if(kind==='test'){
+    const entry=state.config.modelEntries?.[id],payload=modelPayload(form);
+    if(payload.key||payload.model!==state.providers[id]?.model||entry&&payload.baseUrl!==entry.baseUrl){
+      toast('Save the model changes before testing.');return;
+    }
+    const checkedAt=state.providerHealth?.[id]?.checkedAt;
+    modelTests.set(id,{testing:true});updateModelIndicators();
+    try{
+      const result=await api('provider-test',{provider:id});
+      toast(result.message);
+      modelTests.delete(id);
+    }catch(error){
+      modelTests.set(id,{error:error.message,checkedAt});
+    }
+    await refresh();updateModelIndicators();
+    return;
+  }
+  button.disabled=true;
+  try{
+    if(kind==='remove'||kind==='clear'){
+      await api('model-entry',{...modelPayload(form),key:'',remove:kind==='remove',clearKey:kind==='clear'});
+      modelTests.delete(id);button.blur();await refresh();return;
+    }
+    const {models}=await api('provider-models?provider='+encodeURIComponent(id));
+    form.querySelector('datalist').innerHTML=models.map(model=>`<option value="${esc(model)}"></option>`).join('');
+    form.elements.model.focus();toast(`${models.length} model IDs loaded`);
+  }catch(error){toast(error.message);}finally{button.disabled=false;}
+});
+
 function renderSettings(){
   const c=state.config,f=$('#settings-form');
   for(const key of ['dailyStartTime','timezone','dailyQuestionCount','language','maxAttempts','dailyTokenBudget','notificationWebhook','automaticRetryMinutes'])f.elements[key].value=c[key];
-  f.elements.providerOrder.value=c.providerOrder.join(',');
+  f.elements.submissionPacing.value=c.submissionPacing||'off';
+  f.elements.submissionGapMinutes.value=c.submissionGapMinutes??40;
+  f.elements.submissionSkillLevel.value=c.submissionSkillLevel||'intermediate';
+  renderSubmissionWindow(f);
   f.elements.backgroundBrowser.value=c.leetcode?.browser||'chrome';
   f.elements.reviewBeforeSubmit.checked=!!c.reviewBeforeSubmit;f.elements.autoMode.checked=c.autoMode;f.elements.preferQuestionOfTheDay.checked=true;
   for(const d of ['Easy','Medium','Hard'])f.elements[d].checked=c.allowedDifficulties.includes(d);
-  const platform=$('#platform-form');platform.elements.type.value=c.platform.type;platform.elements.baseUrl.value=c.platform.baseUrl;platform.elements.ownedSolutionStyle.value=c.ownedSolutionStyle;
-  const healthLabel=(p)=>{const health=state.providerHealth?.[p],blocked=state.disabledProviders?.[p],kind=blocked?.kind||health?.status;if(!state.providers[p].configured)return'Not configured';if(kind==='key')return'Invalid key';if(kind==='quota')return'Quota exhausted';if(kind==='rate')return'Rate limited';if(kind==='temporary'||kind==='request'||kind==='output')return'Needs attention';return health?.status==='working'?'Working':'Key saved · Untested';};
-  $('#provider-cards').innerHTML=['groq','gemini','coarena'].map(p=>`<form class="card provider-form" data-provider="${p}"><div class="provider-top"><h2>${p==='groq'?'Groq':p==='gemini'?'Gemini':'Coarena'}</h2>${pill(healthLabel(p),/Invalid|Quota|Needs|Rate/.test(healthLabel(p))?'error':'')}</div>${state.disabledProviders?.[p]||state.providerHealth?.[p]?.reason?`<p class="error-text">${esc(state.disabledProviders?.[p]?.reason||state.providerHealth[p].reason)}</p>`:''}<div class="provider-actions"><label>Model<input name="model" list="models-${p}" value="${esc(c.models[p])}" required><datalist id="models-${p}"></datalist></label><label>API key<input name="key" type="password" autocomplete="off" placeholder="${state.providers[p].configured?'Saved securely — enter a replacement':'Paste API key'}"></label><button class="primary">Save</button><button type="button" class="quiet" data-models-provider="${p}">Load available models</button><button type="button" class="quiet" data-test-provider="${p}">Test connection</button><button type="button" class="quiet" data-delete-provider="${p}">Delete key</button></div><small>${state.providerHealth?.[p]?.checkedAt?`Last checked ${esc(formatDate(state.providerHealth[p].checkedAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}. `:''}Testing makes a small API call.</small></form>`).join('');
-  f.elements.groqBaseUrl.value=c.groqBaseUrl||'https://api.groq.com/openai/v1';
-  const activity=state.providerActivity;
-  $('#provider-fallback').textContent=activity?activity.fallbackFrom?`Last AI response used ${activity.provider} after ${activity.fallbackFrom} failed (${formatDate(activity.at,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}).`:`Last AI response used ${activity.provider} (${formatDate(activity.at,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}).`:'No AI response recorded yet.';
+  renderModelEntries(c);
+  const activity=state.providerActivity, name=id=>c.modelEntries?.[id]?.label||id;
+  $('#provider-fallback').textContent=activity?activity.fallbackFrom?`Last AI response used ${name(activity.provider)} after ${name(activity.fallbackFrom)} failed (${formatDate(activity.at,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}).`:`Last AI response used ${name(activity.provider)} (${formatDate(activity.at,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}).`:'No AI response recorded yet.';
 }
 function liveStreak(){const dates=new Set(Object.values(leetcodeRuns).filter(r=>r.mode!=='manual'&&['prepared','completed'].includes(r.status)&&r.username?.toLowerCase()===leetcodeAccount.toLowerCase()).map(r=>r.date));let date=state.today,count=0;if(!dates.has(date))date=previous(date);while(dates.has(date)){count++;date=previous(date);}return count;}
 async function refresh(){if(!connection||busy)return;try{state=await api('state');if(extension){const local=await chrome.storage.local.get(['leetcodeRuns','leetcodeContests','contestCalendarUpdatedAt','contestCalendarError','leetcodeAccount','leetcodeSession','dailyDiagnostic']);leetcodeRuns=local.leetcodeRuns||{};leetcodeContests=local.leetcodeContests||[];contestCalendarUpdatedAt=local.contestCalendarUpdatedAt||0;contestCalendarError=local.contestCalendarError||'';leetcodeAccount=local.leetcodeAccount||'';leetcodeSession=local.leetcodeSession||null;dailyDiagnostic=local.dailyDiagnostic||null;liveRun=leetcodeRuns[`automatic:${state.today}:${leetcodeAccount.toLowerCase()}`]||((leetcodeRuns[state.today]?.username?.toLowerCase()===leetcodeAccount.toLowerCase())?leetcodeRuns[state.today]:null);const running=await chrome.runtime.sendMessage({type:'leetcode-run-status'});activeRunId=running?.activeId||null;stopping=!!running?.stopping;}render();openRunFromHash();}catch(e){$('#connection-dot').classList.remove('online');$('#connection-status').textContent='Connection unavailable';globalThis.reliabilityFeatures?.offline();toast(e.message);}}
@@ -162,11 +292,25 @@ $('#stop-solving').addEventListener('click',async()=>{
 });
 $('#refresh-plan').addEventListener('click',()=>action(()=>api('plan',{})));
 $('#refresh-contests').addEventListener('click',async()=>{if(!extension){toast('Open the Practice Ex. extension to refresh contests');return;}try{const result=await chrome.runtime.sendMessage({type:'refresh-leetcode-contests'});if(!result?.ok)throw Error(result?.error||'Contest refresh failed');toast('LeetCode contest timetable refreshed');await refresh();}catch(error){toast(error.message);}});
+function renderSubmissionWindow(form){
+  const {submissionPacing,submissionGapMinutes,dailyStartTime,dailyQuestionCount}=form.elements;
+  const custom=submissionPacing.value==='custom';
+  $('#submission-gap-field').hidden=!custom;
+  $('#submission-level-field').hidden=submissionPacing.value!=='auto';
+  const hint=$('#submission-window');
+  hint.textContent='';
+  if(!custom||!dailyStartTime.value||!submissionGapMinutes.validity.valid||!dailyQuestionCount.validity.valid)return;
+  const [hour,minute]=dailyStartTime.value.split(':').map(Number);
+  const end=hour*60+minute+(Number(dailyQuestionCount.value)-1)*Number(submissionGapMinutes.value);
+  hint.textContent=end>=1440?'The last slot falls after midnight. Use an earlier start or a shorter gap to fit today’s target.':
+    `Earliest last slot: ${String(Math.floor(end/60)).padStart(2,'0')}:${String(end%60).padStart(2,'0')}.`;
+}
+$('#settings-form').addEventListener('input',e=>renderSubmissionWindow(e.currentTarget));
 $('#settings-form').addEventListener('submit',e=>{
   e.preventDefault();
   const f=e.currentTarget,previousTime=state.config.dailyStartTime,previousTimezone=state.config.timezone;
   action(async()=>{
-    await api('config',{dailyStartTime:f.elements.dailyStartTime.value,timezone:f.elements.timezone.value,dailyQuestionCount:Number(f.elements.dailyQuestionCount.value),language:f.elements.language.value,maxAttempts:Number(f.elements.maxAttempts.value),dailyTokenBudget:Number(f.elements.dailyTokenBudget.value),providerOrder:f.elements.providerOrder.value.split(','),autoMode:f.elements.autoMode.checked,reviewBeforeSubmit:f.elements.reviewBeforeSubmit.checked,automaticRetryMinutes:Number(f.elements.automaticRetryMinutes.value),groqBaseUrl:f.elements.groqBaseUrl.value,preferQuestionOfTheDay:true,allowedDifficulties:['Easy','Medium','Hard'].filter(d=>f.elements[d].checked),notificationWebhook:f.elements.notificationWebhook.value,leetcode:{enforceUsername:false,browser:f.elements.backgroundBrowser.value}});
+    await api('config',{dailyStartTime:f.elements.dailyStartTime.value,timezone:f.elements.timezone.value,dailyQuestionCount:Number(f.elements.dailyQuestionCount.value),language:f.elements.language.value,maxAttempts:Number(f.elements.maxAttempts.value),dailyTokenBudget:Number(f.elements.dailyTokenBudget.value),autoMode:f.elements.autoMode.checked,reviewBeforeSubmit:f.elements.reviewBeforeSubmit.checked,submissionPacing:f.elements.submissionPacing.value,submissionGapMinutes:Number(f.elements.submissionGapMinutes.value),submissionSkillLevel:f.elements.submissionSkillLevel.value,automaticRetryMinutes:Number(f.elements.automaticRetryMinutes.value),preferQuestionOfTheDay:true,allowedDifficulties:['Easy','Medium','Hard'].filter(d=>f.elements[d].checked),notificationWebhook:f.elements.notificationWebhook.value,leetcode:{enforceUsername:false,browser:f.elements.backgroundBrowser.value}});
     if(!extension)return;
     const scheduleChanged=previousTime!==f.elements.dailyStartTime.value||previousTimezone!==f.elements.timezone.value;
     if(scheduleChanged){
@@ -185,25 +329,10 @@ $('#settings-form').addEventListener('submit',e=>{
     }
   });
 });
-$('#provider-cards').addEventListener('submit',e=>{e.preventDefault();const f=e.target,p=f.dataset.provider;action(async()=>{await api('config',{models:{[p]:f.elements.model.value}});if(f.elements.key.value)await api('keys',{provider:p,key:f.elements.key.value});f.elements.key.value='';f.elements.model.blur();});});
-$('#provider-cards').addEventListener('click',e=>{const p=e.target.dataset.testProvider,d=e.target.dataset.deleteProvider;if(p)action(async()=>{const form=e.target.closest('form');await api('config',{models:{[p]:form.elements.model.value}});const r=await api('provider-test',{provider:p});toast(r.message);});if(d)action(()=>api('keys',{provider:d,key:''}));});
-$('#platform-form').addEventListener('submit',e=>{e.preventDefault();const f=e.currentTarget;action(async()=>{if(f.elements.key.value)await api('keys',{provider:'platform',key:f.elements.key.value});await api('config',{ownedSolutionStyle:f.elements.ownedSolutionStyle.value,platform:{type:f.elements.type.value,baseUrl:f.elements.baseUrl.value}});f.elements.key.value='';catalog=await api('catalog');populateCatalog();});});
 $('#history').addEventListener('click',e=>{if(e.target.dataset.retry)action(()=>api('retry',{id:e.target.dataset.retry}));});
 $('#disconnect').addEventListener('click',async()=>{await saveConnection(null);connection=null;$('#workspace').hidden=true;$('#connect-panel').hidden=false;$('#connection-dot').classList.remove('online');$('#connection-status').textContent='Not connected';});
 async function init(){if(extension)await agentConnection.autoConnect().catch(error=>$('#auto-connect-status').textContent=error.message);connection=await loadConnection();if(extension&&!connection&&(await chrome.storage.local.get('autoConnectDisabled')).autoConnectDisabled)$('#auto-connect-status').textContent='Automatic connection is paused. Use Connect automatically to reconnect.';if(!extension){$('#server-url').value=location.origin;$('#auto-connect').hidden=true;$('#auto-connect-status').textContent='Open the Practice Ex. extension for automatic connection. Use Advanced below to connect this web dashboard.';}else{const{manualQuestionCount=2}=await chrome.storage.local.get('manualQuestionCount');$('#manual-count').value=Math.max(1,Math.min(100,Number(manualQuestionCount)||2));}if(connection){await refresh();await checkSetup();api('catalog').then(items=>{catalog=items;populateCatalog();}).catch(error=>toast(`Question list unavailable: ${error.message}`));}if(location.hash==='#contests')document.querySelector('nav [data-page="contests"]')?.click();setInterval(refresh,5000);if(extension)chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.connection){connection=changes.connection.newValue||null;refresh();}else if(area==='local'&&(changes.leetcodeRuns||changes.leetcodeContests))refresh();});}
 $('#auto-connect').addEventListener('click',autoConnect);
-$('#provider-cards').addEventListener('click',async e=>{
-  const provider=e.target.dataset.modelsProvider;if(!provider)return;
-  e.target.disabled=true;
-  try{
-    const form=e.target.closest('form');
-    if(form.elements.key.value.trim()){
-      await api('keys',{provider,key:form.elements.key.value.trim()});
-      form.elements.key.value='';
-    }
-    const result=await api('provider-models?provider='+provider);$('#models-'+provider).innerHTML=result.models.map(model=>`<option value="${esc(model)}"></option>`).join('');toast(`${result.models.length} models loaded. Choose one in the model field.`);}
-  catch(error){toast(error.message);}finally{e.target.disabled=false;}
-});
 document.addEventListener('click',async e=>{
   const button=e.target.closest('[data-copy-slug]');if(!button)return;
   const code=button.nextElementSibling?.querySelector('pre')?.textContent;if(!code)return;

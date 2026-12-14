@@ -35,6 +35,6 @@ export class Store {
   providerResult(name,status,reason='') { this.state.providerHealth[name]={status,reason,checkedAt:new Date().toISOString()}; this.save(); }
   publicState() {
     const {config,jobs,notifications,contests,plan,usage,disabledProviders,providerHealth,providerActivity}=this.state;
-    return {config,jobs,notifications,contests,plan,usage,disabledProviders,providerHealth,providerActivity,providerCooldowns:this.state.providerCooldowns,providers:{...Object.fromEntries(['groq','gemini','coarena'].map(p=>[p,{configured:!!this.secret(p),model:config.models[p]}])),local:{configured:!!config.localAI.enabled&&!!config.localAI.model,model:config.localAI.model}}};
+    return {config,jobs,notifications,contests,plan,usage,disabledProviders,providerHealth,providerActivity,providerCooldowns:this.state.providerCooldowns,providers:{...Object.fromEntries([...['groq','gemini','coarena'],...Object.keys(config.modelEntries)].map(p=>[p,{configured:!!this.secret(p),model:config.modelEntries[p]?.model||config.models[p]}])),local:{configured:!!config.localAI.enabled&&!!config.localAI.model,model:config.localAI.model}}};
   }
 }

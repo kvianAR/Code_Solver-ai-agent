@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LeetCodeRunner, archiveRetryableAutomaticRun, automaticRetryDecision, latestArchivedAutomaticRun, readinessTarget, loginPrecheckDue, nextHourlyRetryAt, shouldRetryForLaterSchedule} from '../extension/leetcode-runner.js';
+import {LeetCodeRunner, recoverBlockedPreflight, recoverRefusedSubmission, archiveRetryableAutomaticRun, automaticRetryDecision, latestArchivedAutomaticRun, readinessTarget, loginPrecheckDue, nextHourlyRetryAt, shouldRetryForLaterSchedule} from '../extension/leetcode-runner.js';
 
 const config = {timezone:'Asia/Kolkata', dailyStartTime:'10:00', autoMode:true,
   dailyQuestionCount:2, maxAttempts:8, language:'python', allowedDifficulties:['Easy'],
@@ -32,6 +32,115 @@ function fixture(overrides={}, initial={}) {
   return {runner:new LeetCodeRunner(io),runs,calls};
 }
 
+test('custom pacing persists a four-question queue across scheduler restarts',async()=>{
+  const questions=['daily','second','third','fourth'].map((slug,i)=>({
+    titleSlug:slug,title:slug,difficulty:'Medium',selection:i?'RETRY':'QOTD'
+  }));
+  const settings={...config,submissionPacing:'custom',submissionGapMinutes:40,dailyQuestionCount:4};
+  let now=new Date(`${date}T04:30:00Z`),saved={},accepted=[];
+  const id=`automatic:${date}:leetcoder071`;
+  for(let i=0;i<4;i++){
+    const f=fixture({
+      now:()=>now,
+      discover:async options=>{
+        if(i)assert.equal(options.retrySlugs[0],questions[i].titleSlug);
+        return {username:'Leetcoder071',questions:questions.slice(i)};
+      }
+    },saved);
+    f.runner.start(settings,false,4,'Leetcoder071','',accepted);await f.runner.done;
+    const run=f.runs[id];
+    assert.deepEqual(f.calls.submitted,[questions[i].titleSlug]);
+    accepted=run.tasks.filter(t=>t.status==='accepted');
+    assert.equal(accepted.length,i+1);
+    if(i===3){assert.equal(run.status,'completed');break;}
+    const next=new Date(now.getTime()+40*60000);
+    assert.equal(run.nextSubmissionAt,next.toISOString());
+    assert.equal(run.currentQuestion,questions[i+1].titleSlug);
+    assert.equal(automaticRetryDecision(run,settings,new Date(next.getTime()-1000)).due,false);
+    assert.equal(automaticRetryDecision(run,settings,next).due,true);
+    assert.ok(archiveRetryableAutomaticRun(f.runs,id,'automatic-history:slot-'+i));
+    saved=f.runs;
+    now=next;
+  }
+});
+
+test('auto pacing uses the next difficulty and level even after a rejected submission',async()=>{
+  const hard={titleSlug:'daily',title:'Daily',difficulty:'Hard',selection:'QOTD'};
+  const f=fixture({
+    discover:async()=>({username:'Leetcoder071',questions:[hard]}),
+    submit:async()=>({accepted:false,submissionId:'rejected-1',feedback:'Wrong Answer'})
+  });
+  f.runner.start({...config,dailyQuestionCount:1,submissionPacing:'auto',submissionSkillLevel:'advanced'},false,1,'Leetcoder071');
+  await f.runner.done;
+  const run=Object.values(f.runs)[0];
+  assert.equal(run.nextSubmissionAt,`${date}T06:40:00.000Z`);
+  assert.equal(run.tasks[0].submissionAttempts,1);
+  assert.equal(f.calls.solved,1);
+});
+
+test('auto spacing uses the upcoming question’s difficulty after an acceptance',async()=>{
+  const daily={titleSlug:'daily',title:'Daily',difficulty:'Easy',selection:'QOTD'};
+  const next={titleSlug:'hard',title:'Hard',difficulty:'Hard',selection:'RANDOM'};
+  const f=fixture({discover:async()=>({username:'Leetcoder071',questions:[daily,next]})});
+  f.runner.start({...config,submissionPacing:'auto',submissionSkillLevel:'beginner'},false,2,'Leetcoder071');
+  await f.runner.done;
+  assert.deepEqual(f.calls.submitted,['daily']);
+  const run=Object.values(f.runs)[0];
+  assert.equal(run.currentQuestion,'hard');
+  assert.equal(run.nextSubmissionAt,`${date}T07:00:00.000Z`);
+});
+
+test('manual batches keep their on-demand behavior when daily pacing is enabled',async()=>{
+  const f=fixture();
+  f.runner.start({...config,submissionPacing:'custom',submissionGapMinutes:40},true,2,'Leetcoder071');
+  await f.runner.done;
+  assert.equal(f.calls.submitted.length,2);
+  assert.equal(Object.values(f.runs)[0].nextSubmissionAt,undefined);
+});
+
+test('three Run Code failures switch models and reuse the latest failure context before submitting',async()=>{
+  const daily={titleSlug:'daily',title:'Daily',difficulty:'Easy',selection:'QOTD'};
+  const generation=[];let checks=0;
+  const f=fixture({
+    discover:async()=>({username:'Leetcoder071',questions:[daily]}),
+    solve:async(_problem,feedback,_signal,_avoid,_session,context)=>{
+      const idx=generation.length+1;
+      const provider=context.excludedModels.includes('groq')?'coarena':'groq';
+      const code=`class Solution: pass # draft ${idx}`;
+      generation.push({provider,feedback,code});
+      return {provider,code,approach:'algorithm '+idx};
+    },
+    preflight:async()=>({ok:++checks===4,feedback:'Wrong Answer on sample'})
+  });
+  f.runner.start({...config,modelRouting:true,dailyQuestionCount:1},false,1,'Leetcoder071');await f.runner.done;
+  const run=Object.values(f.runs)[0];
+  assert.equal(run.status,'completed');
+  assert.deepEqual(generation.map(x=>x.provider),['groq','groq','groq','coarena']);
+  assert.ok(generation[3].feedback.includes('Wrong Answer on sample'));
+  assert.ok(generation[3].feedback.includes(generation[2].code));
+  assert.deepEqual(f.calls.submitted,['daily']);
+  assert.equal(run.tasks[0].submissionAttempts,1);
+});
+
+test('a known judge rejection hands the previous result to the next model',async()=>{
+  const daily={titleSlug:'daily',title:'Daily',difficulty:'Easy',selection:'QOTD'};
+  const generation=[];let submissions=0;
+  const f=fixture({
+    discover:async()=>({username:'Leetcoder071',questions:[daily]}),
+    solve:async(_problem,feedback,_signal,_avoid,_session,context)=>{
+      const provider=context.excludedModels.includes('groq')?'gemini':'groq';
+      generation.push({provider,feedback});
+      return {provider,code:`class Solution: pass # ${provider}`,approach:provider};
+    },
+    submit:async()=>({accepted:++submissions===2,submissionId:String(submissions),feedback:submissions===1?'Failed hidden case':'Accepted'})
+  });
+  f.runner.start({...config,modelRouting:true,dailyQuestionCount:1},false,1,'Leetcoder071');await f.runner.done;
+  assert.equal(Object.values(f.runs)[0].status,'completed');
+  assert.deepEqual(generation.map(x=>x.provider),['groq','gemini']);
+  assert.match(generation[1].feedback,/Failed hidden case/);
+  assert.equal(f.calls.preflighted.length,2);
+});
+
 test('failed Run Code examples regenerate locally before the first judged submission',async()=>{
   let draft=0;
   const {runner,runs,calls}=fixture({
@@ -57,6 +166,41 @@ test('unavailable Run Code blocks judged submission and records the reason',asyn
   assert.match(run.tasks[0].feedback,/Run Code unavailable/);
   assert.equal(calls.submitted.length,0);
   assert.equal(run.tasks[0].problem.selection,'QOTD');
+});
+
+test('a LeetCode preflight 403 backs off and retries the same saved draft',async()=>{
+  const forbidden=Object.assign(Error('LeetCode Run Code unavailable (403); no judged submission was sent'),{kind:'preflight-forbidden'});
+  const f=fixture({preflight:async()=>{throw forbidden;}});
+  const id=`automatic:${date}:leetcoder071`;
+  f.runner.start(config,false,2,'Leetcoder071');await f.runner.done;
+  const first=f.runs[id], [daily,queued]=first.tasks;
+  assert.equal(first.status,'retrying');
+  assert.equal(first.nextRetryAt,`${date}T06:15:00.000Z`);
+  assert.equal(daily.preflightAccessFailures,1);
+  assert.equal(queued.status,'queued');
+  assert.equal(f.calls.submitted.length,0);
+  assert.equal(automaticRetryDecision(first,config,new Date(first.nextRetryAt)).due,true);
+  assert.equal(archiveRetryableAutomaticRun(f.runs,id,'automatic-history:403'),true);
+
+  f.runner.io.now=()=>new Date(first.nextRetryAt);
+  f.runner.io.discover=async options=>{
+    assert.ok(options.retrySlugs.includes(daily.problem.titleSlug));
+    return {username:'Leetcoder071',questions:[daily.problem,{...queued.problem,selection:'RETRY'}]};
+  };
+  f.runner.start(config,false,2,'Leetcoder071');await f.runner.done;
+  assert.equal(f.runs[id].nextRetryAt,`${date}T07:15:00.000Z`);
+  assert.equal(f.runs[id].tasks[0].preflightAccessFailures,2);
+  assert.equal(f.calls.solved,1);
+  assert.equal(f.calls.submitted.length,0);
+
+  const blocked=structuredClone(first);
+  blocked.status=blocked.tasks[0].status='blocked';blocked.reviewRequired=true;
+  blocked.tasks[0].preflightAccessFailures=0;
+  assert.equal(recoverBlockedPreflight(blocked,Date.parse(`${date}T07:00:00Z`)),true);
+  assert.equal(blocked.nextRetryAt,`${date}T07:15:00.000Z`);
+  assert.equal(blocked.reviewRequired,undefined);
+  const uncertain={...blocked,status:'blocked',reviewRequired:true,reviewReason:'uncertain-submission'};
+  assert.equal(recoverBlockedPreflight(uncertain),false);
 });
 
 test('Run Code 429 schedules a short automatic retry without wasting a judged submission or starting the random question',async()=>{
@@ -420,6 +564,56 @@ test('uncertain submission result pauses instead of resubmitting',async()=>{
   assert.equal(run.status,'blocked');
   assert.equal(run.reviewRequired,true);
   assert.equal(automaticRetryDecision(run,config,new Date('2026-09-29T09:00:00Z')).due,false);
+});
+
+test('an explicit submit 403 releases the unjudged attempt and retains the verified draft for retry',async()=>{
+  const error=Object.assign(Error('LeetCode submission failed (403)'),{kind:'submit-forbidden',submissionSent:false});
+  const f=fixture({submit:async()=>{throw error;}});
+  const one={...config,dailyQuestionCount:1}, id=`automatic:${date}:leetcoder071`;
+  f.runner.start(one,false,1,'Leetcoder071');await f.runner.done;
+  const run=f.runs[id],task=run.tasks[0];
+  assert.equal(run.status,'retrying');
+  assert.equal(run.nextRetryAt,`${date}T06:15:00.000Z`);
+  assert.equal(task.submissionAttempts,0);
+  assert.deepEqual(task.submissionHistory,[]);
+  assert.equal(archiveRetryableAutomaticRun(f.runs,id,'automatic-history:refused'),true);
+  f.runner.io.now=()=>new Date(run.nextRetryAt);
+  f.runner.io.discover=async()=>({username:run.username,questions:[task.problem]});
+  f.runner.start(one,false,1,'Leetcoder071');await f.runner.done;
+  assert.equal(f.calls.solved,1);
+  const second=f.runs[id];
+  assert.equal(second.nextRetryAt,`${date}T07:15:00.000Z`);
+  assert.equal(automaticRetryDecision(second,one,new Date(`${date}T07:14:59.000Z`)).due,false);
+  assert.equal(automaticRetryDecision(second,one,new Date(second.nextRetryAt)).due,true);
+  assert.equal(archiveRetryableAutomaticRun(f.runs,id,'automatic-history:refused-again'),true);
+  f.runner.io.now=()=>new Date(second.nextRetryAt);
+  f.runner.start(one,false,1,'Leetcoder071');await f.runner.done;
+  assert.equal(f.calls.solved,1);
+  assert.equal(f.runs[id].nextRetryAt,`${date}T08:15:00.000Z`);
+
+  assert.equal(archiveRetryableAutomaticRun(f.runs,id,'automatic-history:refused-with-cooldown'),true);
+  f.runner.io.now=()=>new Date(`${date}T08:15:00.000Z`);
+  error.retryAt=`${date}T10:15:00.000Z`;
+  f.runner.start(one,false,1,'Leetcoder071');await f.runner.done;
+  assert.equal(f.runs[id].nextRetryAt,error.retryAt);
+});
+
+test('only the exact legacy submit refusal can clear a missing-ID guard',()=>{
+  const old={mode:'automatic',status:'blocked',reviewRequired:true,reviewReason:'uncertain-submission',currentQuestion:'daily',tasks:[{
+    status:'blocked',problem:{titleSlug:'daily'},feedback:'Submission result uncertain: LeetCode submission failed (403)',submissionAttempts:1,
+    submissionHistory:[{at:`${date}T06:00:00.000Z`,status:'unknown',fingerprint:'code'}],submittedCodeFingerprints:['code']
+  }]};
+  const pending=structuredClone(old);
+  pending.tasks[0].submissionId='pending-id';
+  assert.equal(recoverRefusedSubmission(pending),false);
+  const timedOut=structuredClone(old);
+  timedOut.tasks[0].feedback='Submission result uncertain: LeetCode result timed out';
+  assert.equal(recoverRefusedSubmission(timedOut),false);
+  assert.equal(recoverRefusedSubmission(old),true);
+  assert.equal(old.status,'retrying');
+  assert.equal(old.nextRetryAt,`${date}T06:15:00.000Z`);
+  assert.equal(old.tasks[0].submissionAttempts,0);
+  assert.equal(old.reviewRequired,undefined);
 });
 
 test('unavailable local check does not send unverified code to LeetCode',async()=>{

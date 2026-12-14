@@ -1,6 +1,6 @@
 import {retryTime,bridgeError} from './retry-policy.js';
 import {acceptedDailyTasks,dailyQotdDisposition,deadlineNotice,connectionHealth} from './daily-recovery.js';
-import {LeetCodeRunner, manualRetryRun, repairQotdPreparation, repairQuestionForProviderChange, qotdSatisfied, archiveRetryableAutomaticRun, automaticRetryDecision, dailyRunForAccount, latestArchivedAutomaticRun, localClock, readinessTarget, loginPrecheckDue, shouldRetryForLaterSchedule} from './leetcode-runner.js';
+import {LeetCodeRunner, manualRetryRun, recoverBlockedPreflight, recoverRefusedSubmission, repairQotdPreparation, repairQuestionForProviderChange, qotdSatisfied, archiveRetryableAutomaticRun, automaticRetryDecision, dailyRunForAccount, latestArchivedAutomaticRun, localClock, readinessTarget, loginPrecheckDue, shouldRetryForLaterSchedule} from './leetcode-runner.js';
 import {activeContest,contestRefreshDue} from './contest-calendar.js';
 import './connection.js';
 import './practice-plan.js';
@@ -116,7 +116,6 @@ async function saveRun(run) {
   const {connection:progressConnection}=await chrome.storage.local.get('connection');
   await reportHeartbeat(progressConnection,run).catch(()=>{});
   if(progressConnection&&run.mode==='automatic'&&run.username){const accepted=acceptedDailyTasks(leetcodeRuns,run.date,run.username);try{await serverApi(progressConnection,'leetcode/daily-progress',{date:run.date,username:run.username,accepted:accepted.length,qotdAccepted:accepted.some(t=>t.problem?.selection==='QOTD'),qotdExempt:dailyQotdDisposition(leetcodeRuns,run.date,run.username)});}catch{}}
-  if(progressConnection&&run.username){const events=(run.tasks||[]).filter(t=>t.status==='accepted'||t.preflightFailures||(t.submissionHistory||[]).some(a=>a.status==='rejected')).slice(0,100).map(t=>({date:run.date,username:run.username,titleSlug:t.problem.titleSlug,title:t.problem.title,topics:t.problem.topics||[],feedback:String(t.feedback||'').slice(0,2000),code:String(t.solution?.code||'').slice(0,3000),accepted:t.status==='accepted',hadFailure:!!t.preflightFailures||(t.submissionHistory||[]).some(a=>a.status==='rejected')}));if(events.length)try{await serverApi(progressConnection,'study/mistakes',events);}catch{}}
   if(run.mode==='automatic'&&run.status==='completed'){
     const {connection}=await chrome.storage.local.get('connection');
     if(connection)try{await serverApi(connection,'leetcode/daily-completion',{date:run.date,username:run.username,accepted:run.tasks.filter(t=>t.status==='accepted').length,target:run.target});}catch{}
@@ -140,7 +139,7 @@ const runner=new LeetCodeRunner({
     await requirePracticeWindow();
     const {connection}=await chrome.storage.local.get('connection');
     if(!connection)throw Error('Connect the extension to the agent first');
-    return serverApi(connection,'leetcode/solve',{problem,feedback,avoidProvider,sessionId,username:context.username,automatic:context.automatic||sessionId.startsWith('automatic:'),attemptPlan:context.attemptPlan},signal);
+    return serverApi(connection,'leetcode/solve',{problem,feedback,avoidProvider,sessionId,username:context.username,automatic:context.automatic||sessionId.startsWith('automatic:'),attemptPlan:context.attemptPlan,excludedModels:context.excludedModels,preferredModel:context.preferredModel},signal);
   },
   verify:async(problem,code,signal)=>{
     const {connection}=await chrome.storage.local.get('connection');
@@ -250,6 +249,10 @@ async function poll(){
     if(state.config.leetcode?.enabled){
       const existingTabs=(await chrome.tabs.query({url:'https://leetcode.com/*'})).filter(tab=>!tab.discarded);
       const cachedRun=dailyRunForAccount(leetcodeRuns,clock.date,account)||latestArchivedAutomaticRun(leetcodeRuns,clock.date,account);
+      if(state.config.autoMode&&!runner.active&&(recoverBlockedPreflight(cachedRun)||recoverRefusedSubmission(cachedRun))){
+        await chrome.storage.local.set({leetcodeRuns});
+        await chrome.alarms.create('retry-leetcode',{when:Math.max(Date.now()+1000,Date.parse(cachedRun.nextRetryAt))});
+      }
       const resultDue=Object.values(leetcodeRuns).some(r=>(!account||r.username?.toLowerCase()===account.toLowerCase())&&pendingResultDue(r));
       const due=state.config.autoMode&&!runner.active&&automaticRetryDecision(cachedRun,state.config).due||resultDue||!!manualRetryRun(leetcodeRuns,state.config,account);
       const upcoming=readinessTarget(state.config);
@@ -261,15 +264,25 @@ async function poll(){
         if(checkWithTemporaryTab)await chrome.storage.local.set({lastAgentLoginCheckAt:Date.now()});
         try{account=await currentAccount(checkWithTemporaryTab);accountVerified=!!account;}
         catch(error){accountError=error.message;accountCheckFailed=true;}
-        if(checkWithTemporaryTab&&(!accountVerified||!due))await closeAgentLeetCodeTab();
+        const needsLogin=!accountCheckFailed&&!accountVerified&&state.config.autoMode&&(due||precheck);
+        if(checkWithTemporaryTab&&!needsLogin&&(!accountVerified||!due))await closeAgentLeetCodeTab();
         if(accountCheckFailed){
           await chrome.storage.local.set({leetcodeSession:{status:'unavailable',username:cachedAccount,checkedAt:new Date().toISOString(),error:accountError}});
         }else{
-          const {leetcodeSession:previousSession,loginAlertDate=''}=await chrome.storage.local.get(['leetcodeSession','loginAlertDate']);
+          const saved=await chrome.storage.local.get(['loginRecoveryAlertDate','agentLeetCodeTabId']);
           await chrome.storage.local.set({leetcodeAccount:account,leetcodeSession:{status:accountVerified?'signed-in':'signed-out',username:account,checkedAt:new Date().toISOString(),error:''}});
-          if(!accountVerified&&(previousSession?.status==='signed-in'||loginAlertDate!==clock.date)){
-            await notify('leetcode-login','LeetCode login needs attention',`Sign in to LeetCode in this browser profile before ${state.config.dailyStartTime} to run daily practice.`);
-            await chrome.storage.local.set({loginAlertDate:clock.date});
+          if(needsLogin&&checkWithTemporaryTab&&saved.agentLeetCodeTabId){
+            await chrome.tabs.update(saved.agentLeetCodeTabId,{url:'https://leetcode.com/accounts/login/'}).catch(()=>{});
+          }
+          if(needsLogin&&saved.loginRecoveryAlertDate!==clock.date){
+            const hasLoginTab=existingTabs.some(tab=>tab.url?.startsWith('https://leetcode.com/accounts/login'));
+            if(!checkWithTemporaryTab&&!hasLoginTab&&!runner.active){
+              await chrome.tabs.create({url:'https://leetcode.com/accounts/login/',active:false}).catch(()=>{});
+            }
+            try{
+              await serverApi(connection,'extension/login-required',{},AbortSignal.timeout(5000));
+              await chrome.storage.local.set({loginRecoveryAlertDate:clock.date});
+            }catch{}
           }
         }
       }
@@ -299,15 +312,18 @@ async function poll(){
           live=undefined;
         }
       }
-      if(live&&!runner.active&&state.providers?.coarena?.configured&&!state.disabledProviders?.coarena&&
-        !(Date.parse(state.providerCooldowns?.coarena?.until)>Date.now())&&repairQuestionForProviderChange(live,state.config)){
+      const repairedProvider=state.config.modelRouting?Object.entries(state.providers||{}).some(([id,provider])=>
+        id!=='local'&&state.config.modelPriorities?.[id]!==0&&provider.configured&&!state.disabledProviders?.[id]&&
+        !(Date.parse(state.providerCooldowns?.[id]?.until)>Date.now())):
+        state.providers?.coarena?.configured&&!state.disabledProviders?.coarena&&!(Date.parse(state.providerCooldowns?.coarena?.until)>Date.now());
+      if(live&&!runner.active&&repairedProvider&&repairQuestionForProviderChange(live,state.config)){
         delete live.reviewRequired;delete live.reviewReason;
         live.status='retrying';live.nextRetryAt=new Date().toISOString();
         await chrome.storage.local.set({leetcodeRuns});
       }
       const previousRun=live||recovered;
       const decision=automaticRetryDecision(previousRun,state.config);
-      const providerReady=!state.providers||[...(state.config.localAI?.enabled&&!state.config.localAI.cloudFallback?[]:state.config.providerOrder),...(state.config.localAI?.enabled?['local']:[])].some(p=>state.providers[p]?.configured&&!state.disabledProviders?.[p]);
+      const providerReady=!state.providers||(state.config.modelRouting?Object.keys(state.providers).some(id=>id!=='local'&&state.config.modelPriorities?.[id]!==0&&state.providers[id]?.configured&&!state.disabledProviders?.[id]):[...(state.config.localAI?.enabled&&!state.config.localAI.cloudFallback?[]:state.config.providerOrder),...(state.config.localAI?.enabled?['local']:[])].some(p=>state.providers[p]?.configured&&!state.disabledProviders?.[p]));
       if(decision.due&&!providerReady){decision.due=false;decision.reason='Configure a working local model or cloud provider in Settings before daily practice can start.';}
       if(!state.config.autoMode)diagnostic={kind:'paused',message:'Auto Mode is off. Turn it on in Settings.',updatedAt:new Date().toISOString()};
       else if(live?.status==='completed'&&!decision.due)diagnostic={kind:'completed',message:`${live.tasks.filter(t=>t.status==='accepted').length}/${state.config.dailyQuestionCount} accepted today.`,updatedAt:new Date().toISOString()};
@@ -469,6 +485,7 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     const clock=localClock(state.config.timezone),run=dailyRunForAccount(leetcodeRuns,clock.date,account);
       if(!run||!['blocked','waiting','retrying','failed','stopped','interrupted'].includes(run.status))throw Error('No failed automatic run to retry today');
       if(runner.active)throw Error('Another session is already running');
+      if(Date.parse(run.nextSubmissionAt)>Date.now())throw Error('The next automatic submission is scheduled for later');
       repairQotdPreparation(run,state.config);
       repairQuestionForProviderChange(run,state.config);
       const archiveId=`automatic-history:${clock.date}:${crypto.randomUUID()}`;

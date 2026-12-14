@@ -12,7 +12,17 @@ export function repairQotdPreparation(run,config){
   return true;
 }
 function providerConfiguration(config){
-  return JSON.stringify((config.providerOrder||[]).map(provider=>[provider,config.models?.[provider]||'']));
+  const legacy=(config.providerOrder||[]).map(provider=>[provider,config.models?.[provider]||'']);
+  return JSON.stringify(config.modelRouting?[legacy,config.modelEntries||{},config.modelPriorities||{}]:legacy);
+}
+function exhaustedModels(task){
+  const failures=new Map();
+  for(const row of task.approachHistory||[]){
+    if(!row.provider)continue;
+    if(row.status==='rejected')failures.set(row.provider,3);
+    if(['syntax-failed','test-failed','repeated'].includes(row.status))failures.set(row.provider,(failures.get(row.provider)||0)+1);
+  }
+  return [...failures].filter(([,count])=>count>=3).map(([id])=>id);
 }
 export function repairQuestionForProviderChange(run,config){
   if(!['qotd-needs-repair','question-needs-repair'].includes(run?.reviewReason))return false;
@@ -22,7 +32,7 @@ export function repairQuestionForProviderChange(run,config){
   if(task.preparationProviderConfiguration===signature||task.preparationRepairProviderConfiguration===signature)return false;
   // Legacy runs have no configuration snapshot. Coarena is a new provider for
   // those runs, so only its addition establishes a concrete preparation repair.
-  if(!task.preparationProviderConfiguration&&(!(config.providerOrder||[]).includes('coarena')||task.provider==='coarena'))return false;
+  if(!config.modelRouting&&!task.preparationProviderConfiguration&&(!(config.providerOrder||[]).includes('coarena')||task.provider==='coarena'))return false;
   if((task.submissionHistory||[]).some(row=>row.status==='unknown')||(task.submissionAttempts||0)>=DAILY_SUBMISSION_LIMIT)return false;
   task.preparationLimit=(task.preparationFailures||0)+APPROACH_LIMIT;
   task.approachLimit=failedApproaches(task).length+APPROACH_LIMIT;
@@ -62,7 +72,7 @@ export const hasAcceptedQotd = run => (run?.tasks||[]).some(t=>t.problem?.select
 export const qotdSatisfied=run=>hasAcceptedQotd(run)||run?.qotdDisposition==='already-accepted';
 const failedApproaches=task=>(task.approachHistory||[]).filter(row=>row.approach&&row.approach!=='unlabelled'&&['syntax-failed','test-failed','rejected'].includes(row.status));
 function approachHistory(tasks){
-  const records=new Map();for(const task of tasks)for(const row of task.approachHistory||[]){const old=records.get(row.fingerprint);if(!old||row.status!=='prepared')records.set(row.fingerprint,structuredClone(row));}return [...records.values()];
+  const records=new Map();for(const task of tasks)for(const row of task.approachHistory||[]){const key=row.status==='repeated'?`repeat:${row.provider}:${row.fingerprint}:${row.sequence}`:row.fingerprint;const old=records.get(key);if(!old||row.status!=='prepared')records.set(key,structuredClone(row));}return [...records.values()];
 }
 export function skippedDailyQuestions(runs,date,username){
   return new Set(Object.values(runs).filter(r=>r.mode==='automatic'&&r.date===date&&r.username?.toLowerCase()===username?.toLowerCase()).flatMap(r=>(r.tasks||[]).filter(t=>['three-approaches-failed','draft-preparation-failed'].includes(t.skipReason)).map(t=>t.problem?.titleSlug)).filter(Boolean));
@@ -102,6 +112,76 @@ export function shouldRetryForLaterSchedule(run, config, now = new Date()) {
   return started.date === current.date && started.time < config.dailyStartTime && current.time >= config.dailyStartTime;
 }
 
+function forbiddenRetryAt(now,task,retryAt){
+  const failures=(task.preflightAccessFailures||0)+(task.submitAccessFailures||0);
+  const delay=(failures>1?60:15)*60000;
+  return new Date(Math.max(now+delay,Date.parse(retryAt||'')||0)).toISOString();
+}
+
+function scheduleForbiddenPreflight(run,task,now,retryAt){
+  task.preflightAccessFailures=(task.preflightAccessFailures||0)+1;
+  task.status='retrying';
+  run.nextRetryAt=forbiddenRetryAt(now,task,retryAt);
+}
+
+export function recoverBlockedPreflight(run,now=Date.now()){
+  if(run?.mode!=='automatic'||run.status!=='blocked'||!run.reviewRequired||run.reviewReason)return false;
+  const task=run.tasks?.find(t=>t.status==='blocked'&&t.problem?.titleSlug===run.currentQuestion);
+  if(!task||!/^Pre-submit check unavailable: LeetCode Run Code (?:result )?unavailable \(403\); no judged submission was sent$/.test(task.feedback||''))return false;
+  if(run.tasks.some(t=>t.submissionHistory?.some(row=>row.status==='unknown')))return false;
+  scheduleForbiddenPreflight(run,task,now);
+  run.status='retrying';
+  delete run.reviewRequired;
+  return true;
+}
+
+export function recoverRefusedSubmission(run,now=Date.now()){
+  if(run?.mode!=='automatic'||run.status!=='blocked'||run.reviewReason!=='uncertain-submission')return false;
+  const task=run.tasks?.find(t=>t.status==='blocked'&&t.problem?.titleSlug===run.currentQuestion);
+  if(!task||task.feedback!=='Submission result uncertain: LeetCode submission failed (403)'||task.submissionId)return false;
+  const record=task.submissionHistory?.at(-1);
+  // The old bridge emitted this exact message only for a refusal of the POST.
+  // A timeout or error while reading a judge result must retain its guard.
+  if(!record?.fingerprint||record.status!=='unknown'||record.submissionId||
+    task.submittedCodeFingerprints?.at(-1)!==record.fingerprint||
+    run.tasks.some(t=>t.submissionHistory?.some(row=>row!==record&&row.status==='unknown')))return false;
+  task.submissionHistory.pop();
+  task.submittedCodeFingerprints.pop();
+  task.submissionAttempts=Math.max(0,(task.submissionAttempts||0)-1);
+  task.submitAccessFailures=(task.submitAccessFailures||0)+1;
+  task.status=run.status='retrying';
+  task.feedback='LeetCode refused the submission request (403). Retrying the same question after cooldown.';
+  run.nextRetryAt=forbiddenRetryAt(Date.parse(record.at)||now,task);
+  delete run.reviewRequired;
+  delete run.reviewReason;
+  delete run.nextResultCheckAt;
+  return true;
+}
+
+const submissionGaps={
+  beginner:{Easy:30,Medium:45,Hard:60},
+  intermediate:{Easy:20,Medium:35,Hard:50},
+  advanced:{Easy:15,Medium:25,Hard:40}
+};
+
+function submissionGap(config,difficulty){
+  if(config.submissionPacing==='custom')return config.submissionGapMinutes;
+  const gaps=submissionGaps[config.submissionSkillLevel]||submissionGaps.intermediate;
+  return gaps[difficulty]||gaps.Medium;
+}
+
+function lastJudgedSubmissionAt(runs){
+  return runs.flatMap(run=>run.tasks||[]).reduce((latest,task)=>{
+    for(const row of task.submissionHistory||[]){
+      if(row.status==='accepted'||row.status==='rejected')latest=Math.max(latest,Date.parse(row.at)||0);
+    }
+    if(task.status==='accepted'&&!task.submissionHistory?.some(row=>row.status==='accepted')){
+      latest=Math.max(latest,Date.parse(task.completedAt)||0);
+    }
+    return latest;
+  },0);
+}
+
 export function automaticRetryDecision(run, config, now = new Date()) {
   const clock = localClock(config.timezone, now);
   if (!config.autoMode || !config.leetcode?.enabled) return {due:false, reason:'Auto Mode is off'};
@@ -114,6 +194,9 @@ export function automaticRetryDecision(run, config, now = new Date()) {
   if (ACTIVE.has(run.status)) return {due:false, reason:'Daily run is in progress'};
   if (run.status === 'stopped') return {due:false, reason:'Stopped manually; use Retry today to resume'};
   if (!['failed','blocked','waiting','retrying','interrupted'].includes(run.status)) return {due:false, reason:'Daily run is already scheduled'};
+  if (run.nextSubmissionAt && now < new Date(run.nextSubmissionAt)) {
+    return {due:false,reason:'Next submission scheduled',nextAt:run.nextSubmissionAt};
+  }
   if (run.status === 'interrupted') return {due:true, reason:'Interrupted run found; resuming after browser restart'};
   const nextAt=run.nextRetryAt || (run.finishedAt?new Date(new Date(run.finishedAt).getTime()+(config.automaticRetryMinutes||60)*60000).toISOString():'');
   return !nextAt || now >= new Date(nextAt)
@@ -262,6 +345,10 @@ export class LeetCodeRunner {
         startedAt: this.io.now().toISOString(), username:accountUsername, retryNumber, timezone:config.timezone,
         tasks: manual ? manualResume : acceptedResume.slice(0,resumeLimit),resumedFrom:previousManual?.id||'',requestedSlug,reviewBeforeSubmit:!!config.reviewBeforeSubmit};
       const previousDaily=accountUsername?Object.values(runs).filter(r=>r.mode==='automatic'&&r.date===clock.date&&r.username?.toLowerCase()===accountUsername.toLowerCase()):[];
+      const modelRouting=config.modelRouting===true;
+      const modelAttemptLimit=3*(3+Object.keys(config.modelEntries||{}).length);
+      const paced=!manual&&['auto','custom'].includes(config.submissionPacing);
+      let lastSubmissionAt=paced?lastJudgedSubmissionAt([...previousDaily,run]):0;
       run.qotdDisposition=previousDaily.find(r=>r.qotdDisposition==='already-accepted')?.qotdDisposition||'';
       const skipped=skippedDailyQuestions(runs,clock.date,accountUsername);run.skipCount=skipped.size;
       this.currentRun=run;
@@ -305,7 +392,7 @@ export class LeetCodeRunner {
           const prior=problem.selection==='QOTD'&&problem.alreadyAcceptedToday?accountRuns.flatMap(r=>r.date===clock.date?r.tasks||[]:[]).find(t=>t.status==='accepted'&&t.problem?.titleSlug===problem.titleSlug):null;
           const previousTasks=priorTasksFor(problem.titleSlug),previous=previousTasks.at(-1);
           const cached=!(previous?.preparationRepairProviderConfiguration===providerConfiguration(config)&&previous?.preparationProviderConfiguration!==providerConfiguration(config))&&previous?.solution&&previous.verification?.ok&&!previousTasks.some(t=>(t.submittedCodeFingerprints||[]).includes(codeFingerprint(previous.solution.code)))&&['review','retrying','waiting','blocked','interrupted','stopped'].includes(previous.status);
-          run.tasks.push(prior?{...structuredClone(prior),problem,status:'accepted'}:{problem,status:'pending',attempts:0,approachHistory:approachHistory(previousTasks),preparationFailures:Math.max(0,...previousTasks.map(t=>t.preparationFailures||0)),preparationLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.preparationLimit||0)),approachLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.approachLimit||0)),preparationProviderConfiguration:previous?.preparationProviderConfiguration,preparationRepairProviderConfiguration:previous?.preparationRepairProviderConfiguration,preparationRepairOutputLimit:Math.max(0,...previousTasks.map(t=>t.preparationRepairOutputLimit||0)),preflightCheckpoint:cached?previous.preflightCheckpoint:null,feedback:previous?.feedback?`Previous attempt: ${previous.feedback}${previous.solution?.code?'\nPrevious draft:\n'+previous.solution.code.slice(0,3000):''}`:'',previousProvider:previous?.provider,cachedDraft:cached?{...previous.solution,provider:previous.provider}:null});
+          run.tasks.push(prior?{...structuredClone(prior),problem,status:'accepted'}:{problem,status:'pending',attempts:0,approachHistory:approachHistory(previousTasks),preparationFailures:Math.max(0,...previousTasks.map(t=>t.preparationFailures||0)),preparationLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.preparationLimit||0)),approachLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.approachLimit||0)),preparationProviderConfiguration:previous?.preparationProviderConfiguration,preparationRepairProviderConfiguration:previous?.preparationRepairProviderConfiguration,preparationRepairOutputLimit:Math.max(0,...previousTasks.map(t=>t.preparationRepairOutputLimit||0)),preflightCheckpoint:cached?previous.preflightCheckpoint:null,preflightAccessFailures:previous?.preflightAccessFailures||0,submitAccessFailures:previous?.submitAccessFailures||0,feedback:previous?.feedback?`Previous attempt: ${previous.feedback}${previous.solution?.code?'\nPrevious draft:\n'+previous.solution.code.slice(0,3000):''}`:'',previousProvider:previous?.provider,cachedDraft:cached?{...previous.solution,provider:previous.provider}:null});
         }
         if (!fresh.length) return false;
         await this.io.save(run);
@@ -340,12 +427,23 @@ export class LeetCodeRunner {
         const submittedCodes=new Set(priorTasks.flatMap(t=>t.submittedCodeFingerprints||[]));
         task.submissionAttempts ||= 0;
         task.submittedCodeFingerprints ||= [];
-        while (task.status !== 'accepted' && task.attempts < (manual?config.maxAttempts:Math.max(3,config.maxAttempts))) {
+        while (task.status !== 'accepted' && task.attempts < (modelRouting?modelAttemptLimit:manual?config.maxAttempts:Math.max(3,config.maxAttempts))) {
           if (active.stop) return await this.finishStopped(run);
-          if(!manual&&(failedApproaches(task).length>=(task.approachLimit||APPROACH_LIMIT)||(task.preparationFailures||0)>=(task.preparationLimit||APPROACH_LIMIT)))break;
+          if(!manual&&!modelRouting&&(failedApproaches(task).length>=(task.approachLimit||APPROACH_LIMIT)||(task.preparationFailures||0)>=(task.preparationLimit||APPROACH_LIMIT)))break;
           if(!reviewTask&&priorSubmissions+task.submissionAttempts>=DAILY_SUBMISSION_LIMIT){
             task.status='failed';task.feedback=`Submission safety limit (${DAILY_SUBMISSION_LIMIT} per question per day) reached. Review the solution before another submission.`;
             run.reviewRequired=true;break;
+          }
+          if(paced&&lastSubmissionAt){
+            const nextAt=lastSubmissionAt+submissionGap(config,task.problem.difficulty)*60000;
+            if(nextAt>this.io.now().getTime()){
+              run.status='retrying';
+              run.nextSubmissionAt=run.nextRetryAt=new Date(nextAt).toISOString();
+              run.finishedAt=this.io.now().toISOString();
+              for(const pending of run.tasks)if(pending.status==='pending')pending.status='queued';
+              await this.io.save(run);
+              return run;
+            }
           }
           if (accountUsername && this.io.session && (await this.io.session()).toLowerCase() !== accountUsername.toLowerCase()) throw Error('LeetCode account changed during this run. Retry with the account currently signed in.');
           const cachedDraft=task.cachedDraft;delete task.cachedDraft;
@@ -357,10 +455,10 @@ export class LeetCodeRunner {
           task.preparationOutputLimit=config.maxOutputTokens;
           task.preparationProviderConfiguration=providerConfiguration(config);
           try {
-            const rejectedCode=task.submittedCodeFingerprints.length?task.solution?.code:'';
+            const rejectedCode=modelRouting||task.submittedCodeFingerprints.length?task.solution?.code:'';
             const feedback=rejectedCode?`${task.feedback}\nPreviously rejected code (do not repeat):\n${rejectedCode.slice(0,3000)}`:task.feedback;
             solution = cachedDraft||await this.io.solve(task.problem, feedback, active.controller.signal,
-              task.attempts>1?task.provider:task.previousProvider||'',run.id,{username:run.username,automatic:!manual,attemptPlan:{number:failedApproaches(task).length+1,priorApproaches:failedApproaches(task).map(r=>r.approach)}});
+              modelRouting?'':task.attempts>1?task.provider:task.previousProvider||'',run.id,{username:run.username,automatic:!manual,excludedModels:modelRouting?exhaustedModels(task):undefined,preferredModel:modelRouting?task.provider||task.previousProvider:undefined,attemptPlan:{number:failedApproaches(task).length+1,priorApproaches:failedApproaches(task).map(r=>r.approach)}});
             if (active.stop) return await this.finishStopped(run);
             task.provider = solution.provider;
             task.solution = {code: solution.code, explanation: solution.explanation, complexity: solution.complexity,approach:solution.approach||'',testCases:solution.testCases||[]};
@@ -377,6 +475,10 @@ export class LeetCodeRunner {
               break;
             }
             task.preparationFailures=(task.preparationFailures||0)+1;
+            if(modelRouting&&(error.message==='All enabled models reached their attempt limit for this question'||task.preparationFailures>=APPROACH_LIMIT)){
+              task.status='blocked';run.reviewRequired=true;run.reviewReason=task.problem.selection==='QOTD'?'qotd-needs-repair':'question-needs-repair';
+              await this.io.save(run);break;
+            }
             await this.io.save(run);
             continue;
           }
@@ -384,12 +486,13 @@ export class LeetCodeRunner {
           task.approachHistory||=[];
           if(!manual&&task.approachHistory.filter(row=>['syntax-failed','test-failed','rejected'].includes(row.status)).some(row=>row.fingerprint===draftFingerprint||row.approach===approach||approach==='unlabelled')){
             task.feedback='Choose a genuinely different algorithm, name it in approach, and change the code. Previously failed approaches: '+failedApproaches(task).map(r=>r.approach).join(', ');
+            if(modelRouting)task.approachHistory.push({approach,fingerprint:draftFingerprint,provider:task.provider,status:'repeated',sequence:task.approachHistory.length,at:this.io.now().toISOString()});
             task.repeatedApproaches=(task.repeatedApproaches||0)+1;task.status='pending';await this.io.save(run);
             task.preparationFailures=(task.preparationFailures||0)+1;await this.io.save(run);
-            if(task.preparationFailures>=(task.preparationLimit||APPROACH_LIMIT)){task.feedback='Draft preparation could not produce a distinct usable approach. This question remains pending.';break;}continue;
+            if(!modelRouting&&task.preparationFailures>=(task.preparationLimit||APPROACH_LIMIT)){task.feedback='Draft preparation could not produce a distinct usable approach. This question remains pending.';break;}continue;
           }
           let attempt=task.approachHistory.find(row=>row.fingerprint===draftFingerprint);
-          if(!attempt){attempt={approach,fingerprint:draftFingerprint,status:'prepared',at:this.io.now().toISOString()};task.approachHistory.push(attempt);}
+          if(!attempt||attempt.provider!==task.provider&&modelRouting){attempt={approach,fingerprint:draftFingerprint,provider:task.provider,status:'prepared',at:this.io.now().toISOString()};task.approachHistory.push(attempt);}
           task.status='checking';await this.io.save(run);
           try {
             task.verification=await this.io.verify(task.problem,solution.code,active.controller.signal);
@@ -422,7 +525,12 @@ export class LeetCodeRunner {
             // Rate limits and temporary network failures did not send a judged
             // submission. Use the server cooldown and a precise retry alarm after
             // recovery; do not postpone this draft to the unrelated hourly slot.
-            if(temporaryFailure(error)){task.status='retrying';run.nextRetryAt=retryTime(error,this.io.now().getTime());if(error.checkpoint)task.preflightCheckpoint=error.checkpoint;}else run.reviewRequired=true;
+            if(!manual&&error.kind==='preflight-forbidden'){
+              scheduleForbiddenPreflight(run,task,this.io.now().getTime(),error.retryAt);
+            }else if(temporaryFailure(error)){
+              task.status='retrying';run.nextRetryAt=retryTime(error,this.io.now().getTime());
+            }else run.reviewRequired=true;
+            if(task.status==='retrying'&&error.checkpoint)task.preflightCheckpoint=error.checkpoint;
             await this.io.save(run);break;
           }
           const fingerprint=codeFingerprint(solution.code);
@@ -437,6 +545,11 @@ export class LeetCodeRunner {
             if(task.repeatedDrafts>=2){task.status='failed';run.reviewRequired=true;break;}
             continue;
           }
+          if(paced&&localClock(config.timezone,this.io.now()).date!==clock.date){
+            task.status='queued';run.status='interrupted';
+            run.feedback='The daily window ended before this submission.';
+            await this.io.save(run);return run;
+          }
           task.status='submitting';await this.io.save(run);
           task.submissionAttempts++;
           task.submittedCodeFingerprints.push(fingerprint);
@@ -447,6 +560,9 @@ export class LeetCodeRunner {
           await this.io.save(run);
           try{
             const judged=await this.io.submit(task.problem,solution.code,run.username,active.controller.signal);
+            if(paced)lastSubmissionAt=Date.parse(submissionRecord.at);
+            delete task.preflightAccessFailures;
+            delete task.submitAccessFailures;
             attempt.status=judged.accepted?'accepted':'rejected';
             submissionRecord.status=judged.accepted?'accepted':'rejected';submissionRecord.submissionId=judged.submissionId||'';
             task.feedback=judged.feedback||'';
@@ -457,14 +573,19 @@ export class LeetCodeRunner {
             if(error.submissionSent===false){
               task.submissionHistory.pop();task.submissionAttempts--;task.submittedCodeFingerprints.pop();submittedCodes.delete(fingerprint);
               task.submissionTransportFailures=(task.submissionTransportFailures||0)+1;task.status='retrying';task.feedback='LeetCode did not accept the submission request. Automatic retry after the server cooldown.';
-              run.nextRetryAt=retryTime(error,this.io.now().getTime());await this.io.save(run);break;
+              if(error.kind==='submit-forbidden'){
+                task.feedback='LeetCode refused the submission request (403). Retrying the same question after cooldown.';
+                task.submitAccessFailures=(task.submitAccessFailures||0)+1;
+                run.nextRetryAt=forbiddenRetryAt(this.io.now().getTime(),task,error.retryAt);
+              }else run.nextRetryAt=retryTime(error,this.io.now().getTime());
+              await this.io.save(run);break;
             }
             task.feedback=`Submission result uncertain: ${error.message}`;task.status='blocked';run.reviewRequired=true;run.reviewReason='uncertain-submission';run.nextResultCheckAt=new Date(this.io.now().getTime()+5*60000).toISOString();
             await this.io.save(run);
             break;
           }
         }
-        if(!manual&&task.status!=='accepted'&&(failedApproaches(task).length>=(task.approachLimit||APPROACH_LIMIT)||(task.preparationFailures||0)>=(task.preparationLimit||APPROACH_LIMIT))){
+        if(!manual&&task.status!=='accepted'&&(modelRouting?task.attempts>=modelAttemptLimit:failedApproaches(task).length>=(task.approachLimit||APPROACH_LIMIT)||(task.preparationFailures||0)>=(task.preparationLimit||APPROACH_LIMIT))){
           task.status='blocked';delete task.skipReason;
           run.reviewRequired=true;run.reviewReason=task.problem.selection==='QOTD'?'qotd-needs-repair':'question-needs-repair';
           task.feedback='Question remains pending. Three approaches or draft preparation attempts failed. Repair is needed to resume this same question. Last failure: '+task.feedback;
