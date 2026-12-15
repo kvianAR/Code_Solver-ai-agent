@@ -9,7 +9,7 @@ export function dailyProtection(store,date){
   const completed=store.state.leetcodeDailyCompletion?.[date];
   const remaining=progress.length?progress.reduce((n,row)=>n+Math.max(0,c.dailyQuestionCount-row.accepted,row.qotdAccepted||row.qotdExempt?0:1),0):completed&&completed.accepted>=c.dailyQuestionCount?0:c.dailyQuestionCount;
   const tokens=Math.min(c.dailyTokenBudget,remaining*Math.max(c.dailyReservePerQuestion||6000,(c.maxOutputTokens||4096)+1024));
-  const prices=Object.values(c.providerPricing||{}).filter(Boolean).flatMap(row=>[row.inputPerMillion,row.outputPerMillion]).filter(Number.isFinite);
+  const prices=[...Object.values(c.providerPricing||{}),...Object.values(c.modelEntries||{}).map(entry=>entry.pricing)].filter(Boolean).flatMap(row=>[row.inputPerMillion,row.outputPerMillion]).filter(Number.isFinite);
   return {remaining,tokens,estimatedCostUSD:tokens*(prices.length?Math.max(...prices):0)/1e6};
 }
 export function recordDailyProgress(store,input){

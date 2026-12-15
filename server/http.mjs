@@ -7,7 +7,7 @@ import {modelBaseUrl,validateConfig} from './config.mjs';
 import {localTime} from './time.mjs';
 import {buildPlan} from './planner.mjs';
 import {publicProblem} from './catalog.mjs';
-import {ProviderError,complete,decodeSolution,leetcodeSolutionPrompt,listModels,learningPrompt} from './providers.mjs';
+import {ProviderError,complete,decodeSolution,leetcodeSolutionPrompt,modelCatalog,learningPrompt} from './providers.mjs';
 import {diagnostics,SERVER_VERSION} from './diagnostics.mjs';
 import {refreshOfficialContests} from './contest-calendar.mjs';
 import {activeContest} from '../extension/contest-calendar.js';
@@ -40,7 +40,7 @@ function modelRequestLog(store,config,entry){
     httpStatus:Number.isInteger(error?.httpStatus)?error.httpStatus:null,
     inputTokens,outputTokens,totalTokens:reportedTotal??usage?.tokens??null,
     estimatedTotal:reportedTotal===null&&usage?.tokens!=null,
-    cost:usage?.estimatedCostUSD??null
+    cost:usage?.requestCostUSD??null,costSource:usage?.costSource??null
   };
   store.state.requestLogs=[row,...(store.state.requestLogs||[])].slice(0,600);
   store.save();
@@ -49,6 +49,7 @@ function authorized(req,token) {const provided=(req.headers.authorization||'').r
 async function rawBody(req,limit=150000){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw Error('Request too large');chunks.push(chunk);}return Buffer.concat(chunks);}
 async function body(req,limit=150000){const data=(await rawBody(req,limit)).toString('utf8');return data?JSON.parse(data):{};}
 export function createServer(store,platform,agent,options={}) {
+  const modelTestsInFlight=new Set();
   return http.createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));};
@@ -175,7 +176,12 @@ export function createServer(store,platform,agent,options={}) {
           }
         }else{
           if(builtin){models[id]=input.model;removedBuiltinModels.delete(id);}
-          else modelEntries[id]={label:input.label,model:input.model,baseUrl:input.baseUrl};
+          else{
+            const baseUrl=modelBaseUrl(input.baseUrl);
+            const sameModel=existing?.model===input.model&&existing.baseUrl===baseUrl;
+            const pricing=input.pricing===undefined?(sameModel?existing.pricing:null):input.pricing;
+            modelEntries[id]={label:input.label,model:input.model,baseUrl,...(pricing?{pricing}:{})};
+          }
           const priority=input.priority??null,previous=modelPriorities[id];
           if(Number.isSafeInteger(priority)&&priority>0&&priority!==previous){
             const wasRanked=previous>0;
@@ -187,7 +193,9 @@ export function createServer(store,platform,agent,options={}) {
           }
           modelPriorities[id]=priority;
         }
-        const updated=validateConfig({...old,modelEntries,modelPriorities,models,modelRouting:true,removedBuiltinModels:[...removedBuiltinModels]});
+        const providerPricing={...old.providerPricing};
+        if(builtin&&(input.remove||models[id]!==old.models[id]))providerPricing[id]=null;
+        const updated=validateConfig({...old,modelEntries,modelPriorities,models,providerPricing,modelRouting:true,removedBuiltinModels:[...removedBuiltinModels]});
         if(!builtin&&!input.remove&&(!existing||new URL(existing.baseUrl).origin!==new URL(updated.modelEntries[id].baseUrl).origin)&&!input.key.trim())throw Error('Enter an API key for this endpoint');
         store.state.config=updated;
         if(input.remove||input.clearKey||input.key.trim())store.setSecret(id,input.remove||input.clearKey?'':input.key.trim());
@@ -195,16 +203,33 @@ export function createServer(store,platform,agent,options={}) {
           delete store.state.disabledProviders[id];delete store.state.providerHealth[id];delete store.state.providerCooldowns[id];
         }
         store.state.dailyReadiness={};store.save();send(200,{ok:true,id});
-      }else if(route==='POST /api/provider-models'){
-        const {baseUrl,key}=await body(req,8192);
-        if(typeof key!=='string'||!key.trim()||key.length>1000)throw Error('Enter an API key to load models');
-        const base=modelBaseUrl(baseUrl);
-        const config={...store.state.config,requestTimeoutSeconds:20,modelEntries:{preview:{baseUrl:base}}};
-        send(200,{models:await listModels('preview',key.trim(),config)});
-      }else if(route==='GET /api/provider-models'){
-        const provider=url.searchParams.get('provider');
-        if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider))||!store.secret(provider))throw Error('Save a provider key first');
-        send(200,{models:await listModels(provider,store.secret(provider),store.state.config)});
+      }else if(route==='POST /api/provider-models'||route==='GET /api/provider-models'){
+        const input=route.startsWith('POST')?await body(req,8192):{provider:url.searchParams.get('provider')||''};
+        const config=store.state.config;
+        if(input.provider!==undefined){
+          const id=input.provider,entry=config.modelEntries[id];
+          if(!(['groq','gemini','coarena'].includes(id)||Object.hasOwn(config.modelEntries,id)))throw Error('Save a provider key first');
+          const key=store.secret(id);
+          if(!key)throw Error('Save a provider key first');
+          const catalog=await modelCatalog(id,key,{...config,requestTimeoutSeconds:20});
+          const current=store.state.config;
+          if(route.startsWith('POST')&&entry&&catalog.pricing&&current.modelEntries[id]===entry&&store.secret(id)===key){
+            const price=Object.hasOwn(catalog.pricing,entry.model)?catalog.pricing[entry.model]:null;
+            if(price||entry.pricing?.source==='catalog'&&catalog.models.length){
+              const updated={...entry};
+              if(price)updated.pricing=price;else delete updated.pricing;
+              store.state.config={...current,modelEntries:{...current.modelEntries,[id]:updated}};
+              store.save();
+              catalog.savedPricing=price;
+            }
+          }
+          send(200,catalog);
+        }else{
+          const {baseUrl,key}=input;
+          if(typeof key!=='string'||!key.trim()||key.length>1000)throw Error('Enter an API key to load models');
+          const base=modelBaseUrl(baseUrl);
+          send(200,await modelCatalog('preview',key.trim(),{...config,requestTimeoutSeconds:20,modelEntries:{preview:{baseUrl:base}}}));
+        }
       }else if(route==='GET /api/leetcode/contests'){
         send(200,await refreshOfficialContests(store,{force:url.searchParams.get('force')==='1'}));
       }else if(route==='GET /api/catalog'){send(200,(await platform.problems()).map(publicProblem));}
@@ -225,32 +250,36 @@ export function createServer(store,platform,agent,options={}) {
       }else if(route==='POST /api/provider-test') {
         const {provider}=await body(req);
         if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider)))throw Error('Unknown provider');
-        // This explicit connection test is a paid API call and is counted against the budget.
-        const c=store.state.config,d=localTime(new Date(),c.timezone).date;
-        const key=store.secret(provider),model=providerModel(c,provider);
-        const verifyCurrent=()=>{
-          const current=store.state.config;
-          if(key!==store.secret(provider)||model!==providerModel(current,provider)||
-            c.groqBaseUrl!==current.groqBaseUrl&&provider==='groq'||
-            c.modelEntries[provider]?.baseUrl!==current.modelEntries[provider]?.baseUrl){
-            throw Error('Model settings changed during the test. Test the saved settings again.');
-          }
-        };
-        const prompt='Return JSON {"ok":true}.';
-        // Reasoning tokens count toward the output limit on some providers.
-        const maxOutputTokens=512;
-        const started=Date.now();
-        let r,usage;
+        if(modelTestsInFlight.has(provider)){send(409,{error:'A test is already running for this model'});return;}
+        modelTestsInFlight.add(provider);
         try{
-          if(!key)throw new ProviderError('Save a key first','key');
-          const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,prompt,maxOutputTokens,{priority:'readiness'});
-          try{r=await complete(provider,key,model,prompt,{...c,maxOutputTokens});}
-          catch(e){verifyCurrent();store.providerResult(provider,e.kind||'temporary',e.message);cooldown(store,provider,e);throw e;}
-          usage=reservation.settle(r);
-          verifyCurrent();
-        }catch(error){modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage,error});throw error;}
-        modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage});
-        delete store.state.disabledProviders[provider];delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');agent.resumeBlocked();send(200,{ok:true,message:'Provider connected'});
+          // This explicit connection test is a paid API call and is counted against the budget.
+          const c=store.state.config,d=localTime(new Date(),c.timezone).date;
+          const key=store.secret(provider),model=providerModel(c,provider);
+          const verifyCurrent=()=>{
+            const current=store.state.config;
+            if(key!==store.secret(provider)||model!==providerModel(current,provider)||
+              c.groqBaseUrl!==current.groqBaseUrl&&provider==='groq'||
+              c.modelEntries[provider]?.baseUrl!==current.modelEntries[provider]?.baseUrl){
+              throw Error('Model settings changed during the test. Test the saved settings again.');
+            }
+          };
+          const prompt='Return JSON {"ok":true}.';
+          // Reasoning tokens count toward the output limit on some providers.
+          const maxOutputTokens=512;
+          const started=Date.now();
+          let r,usage;
+          try{
+            if(!key)throw new ProviderError('Save a key first','key');
+            const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,prompt,maxOutputTokens,{priority:'readiness'});
+            try{r=await complete(provider,key,model,prompt,{...c,maxOutputTokens});}
+            catch(e){if(e.usage){r=e.usage;usage=reservation.settle(r);}verifyCurrent();store.providerResult(provider,e.kind||'temporary',e.message);cooldown(store,provider,e);throw e;}
+            usage=reservation.settle(r);
+            verifyCurrent();
+          }catch(error){modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage,error});throw error;}
+          modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage});
+          delete store.state.disabledProviders[provider];delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');agent.resumeBlocked();send(200,{ok:true,message:'Provider connected'});
+        }finally{modelTestsInFlight.delete(provider);}
       }else if(route==='POST /api/run') {
         if(store.state.config.leetcode?.enabled)throw Error('Use the Practice Ex. extension in the signed-in browser to run the live LeetCode session');
         if(!store.state.config.autoMode)throw Error('Turn Auto Mode on first');
@@ -303,6 +332,7 @@ export function createServer(store,platform,agent,options={}) {
             modelRequestLog(store,c,log);
             delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');send(200,{...solution,provider,language:c.language,usage,...(learning?{stage:input.stage}:{})});return;
           }catch(e) {
+            if(!log.result&&e.usage){log.result=e.usage;log.usage=reservation.settle(e.usage);}
             modelRequestLog(store,c,{...log,error:e});
             lastError=e;if(e.kind==='output')outputError=e;
             if(e.kind)store.providerResult(provider,e.kind,e.message);cooldown(store,provider,e);

@@ -117,7 +117,7 @@ function providerOptions(entries,selected){
 
 function modelForm(id='',entry={},rank=null,provider={}){
   const builtin=!!id&&!entry.baseUrl;
-  const configured=provider.configured;
+  const configured=provider.configured,pricing=entry.pricing;
   return `<form class="model-form" data-model-id="${esc(id)}">
     <div class="form-grid">
       ${builtin?'':`<label>Provider<select name="endpoint" required>
@@ -130,6 +130,9 @@ function modelForm(id='',entry={},rank=null,provider={}){
       <label>Model ID<input name="model" required maxlength="200" list="models-${esc(id)}" value="${esc(provider.model||entry.model||'')}"><datalist id="models-${esc(id)}"></datalist></label>
       <label>Priority<input name="priority" type="number" min="0" step="1" placeholder="Fallback" value="${rank??''}"></label>
       <label>API key<input name="key" type="password" autocomplete="off" maxlength="1000" ${id?'':'required'} placeholder="${configured?'Saved · enter to replace':'Paste API key'}"></label>
+      ${builtin?'':`<label>Input $ / 1M tokens<input name="inputPrice" type="number" step="any" min="0" max="10000" value="${pricing?.inputPerMillion??''}"></label>
+        <label>Output $ / 1M tokens<input name="outputPrice" type="number" step="any" min="0" max="10000" value="${pricing?.outputPerMillion??''}"></label>
+        <small class="muted" data-price-source="${pricing?.source||''}">${pricing?.source==='catalog'?'OpenRouter catalog pricing':pricing?'Manual pricing':''}</small>`}
       <label data-model-picker hidden>Available models<select name="catalogModel" aria-label="Available models"></select></label>
     </div>
     ${id?'<p class="model-test-detail muted" hidden></p>':''}
@@ -160,6 +163,7 @@ function renderModelEntries(config){
 }
 
 const modelTests=new Map();
+let testingAllModels=false;
 function updateModelIndicators(){
   for(const row of $('#provider-cards').querySelectorAll('.model-entry')){
     const id=row.dataset.entry,health=state.providerHealth?.[id],pending=modelTests.get(id);
@@ -175,7 +179,7 @@ function updateModelIndicators(){
       const time=Number.isFinite(checked)?' · '+formatDate(checked,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';
       message=(ok?'Model responded successfully.':health.reason||'Model test failed.')+time;
     }
-    if(disabled){status='neutral';label='Disabled';}
+    if(disabled)label=health?.status?`${label} · Disabled`:'Disabled';
     if(pending?.testing){status='pending';label='Testing…';message='Checking the saved endpoint, key and model.';}
     else if(pending?.error&&pending.checkedAt===health?.checkedAt){
       status='fail';label='Failed';message=pending.error;
@@ -184,16 +188,32 @@ function updateModelIndicators(){
     badge.dataset.status=status;
     if(detail.textContent!==message)detail.textContent=message;
     detail.hidden=!message;
-    test.disabled=!!pending?.testing;
+    test.disabled=testingAllModels||!!pending?.testing;
     row.querySelector('button[type="submit"]').disabled=!!pending?.testing;
     test.textContent=pending?.testing?'Testing…':'Test';
   }
 }
 
+const modelCatalogs=new WeakMap();
+
+function showModelPrice(form,price){
+  const {inputPrice,outputPrice}=form.elements;
+  if(!inputPrice)return;
+  inputPrice.value=price?.inputPerMillion??'';
+  outputPrice.value=price?.outputPerMillion??'';
+  const label=form.querySelector('[data-price-source]');
+  label.dataset.priceSource=price?.source||'';
+  label.textContent=price?.source==='catalog'?'OpenRouter catalog pricing':price?'Manual pricing':'';
+}
+
 function modelPayload(form){
   const f=form.elements;
   return {id:form.dataset.modelId||undefined,label:f.label?.value.trim(),baseUrl:f.endpoint?.value==='custom'?f.baseUrl.value.trim():f.endpoint?.value,
-    model:f.model.value.trim(),priority:f.priority.value===''?null:Number(f.priority.value),key:f.key.value.trim()};
+    model:f.model.value.trim(),priority:f.priority.value===''?null:Number(f.priority.value),key:f.key.value.trim(),
+    ...(f.inputPrice?{pricing:f.inputPrice.value===''&&f.outputPrice.value===''?null:{
+      inputPerMillion:f.inputPrice.valueAsNumber,outputPerMillion:f.outputPrice.valueAsNumber,
+      source:form.querySelector('[data-price-source]').dataset.priceSource||'manual'
+    }}:{})};
 }
 
 $('#add-model').addEventListener('click',()=>{
@@ -201,23 +221,54 @@ $('#add-model').addEventListener('click',()=>{
   if(!root.firstChild)root.innerHTML=modelForm();
   root.querySelector('input').focus();
 });
-async function testSavedModel(id){
+async function testSavedModel(id,{announce=true}={}){
   if(modelTests.get(id)?.testing)return;
   const checkedAt=state.providerHealth?.[id]?.checkedAt;
   modelTests.set(id,{testing:true});updateModelIndicators();
+  let passed=false;
   try{
     const result=await api('provider-test',{provider:id});
     modelTests.delete(id);
-    toast(result.message);
+    if(announce)toast(result.message);
+    passed=true;
   }catch(error){
     modelTests.set(id,{error:error.message,checkedAt});
   }
   await refresh();updateModelIndicators();
+  return passed;
 }
+
+$('#test-all-models').addEventListener('click',async event=>{
+  const button=event.currentTarget,status=$('#test-all-status'),startedConnection=connection;
+  const ids=[...$('#provider-cards').querySelectorAll('[data-entry]')].map(row=>row.dataset.entry)
+    .filter(id=>state?.providers[id]?.configured);
+  status.hidden=false;
+  if(!ids.length){status.textContent='Save a model with an API key first.';return;}
+  if([...modelTests.values()].some(test=>test.testing)){status.textContent='A model test is already running.';return;}
+  button.disabled=true;testingAllModels=true;updateModelIndicators();
+  let passed=0,failed=0;
+  try{
+    for(const id of ids){
+      if(connection!==startedConnection){
+        status.textContent=`Connection changed · ${passed} passed · ${failed} failed`;
+        return;
+      }
+      status.textContent=`Testing ${passed+failed+1}/${ids.length} · ${passed} passed · ${failed} failed`;
+      if(await testSavedModel(id,{announce:false}))passed++;else failed++;
+    }
+    status.textContent=`${ids.length} models tested · ${passed} passed · ${failed} failed`;
+  }finally{button.disabled=false;testingAllModels=false;updateModelIndicators();}
+});
 
 $('#model-heading').closest('section').addEventListener('change',event=>{
   if(event.target.name==='catalogModel'){
-    if(event.target.value)event.target.form.elements.model.value=event.target.value;
+    if(event.target.value){
+      const form=event.target.form;
+      if(form.elements.model.value.trim()!==event.target.value){
+        form.elements.model.value=event.target.value;
+        showModelPrice(form,modelCatalogs.get(form)?.get(event.target.value));
+      }
+    }
     return;
   }
   if(event.target.name!=='endpoint')return;
@@ -230,8 +281,17 @@ $('#model-heading').closest('section').addEventListener('change',event=>{
   }
 });
 $('#model-heading').closest('section').addEventListener('input',event=>{
-  if(!['endpoint','baseUrl','key'].includes(event.target.name))return;
-  const form=event.target.form;
+  const {name,form}=event.target;
+  if(!form)return;
+  if(name==='inputPrice'||name==='outputPrice'){
+    const label=form.querySelector('[data-price-source]');
+    label.dataset.priceSource='manual';label.textContent='Manual pricing';
+    return;
+  }
+  if(name==='model'){showModelPrice(form,modelCatalogs.get(form)?.get(event.target.value.trim()));return;}
+  if(!['endpoint','baseUrl','key'].includes(name))return;
+  modelCatalogs.delete(form);
+  if(name!=='key')showModelPrice(form,null);
   form.querySelector('[data-model-picker]').hidden=true;
   form.querySelector('datalist').replaceChildren();
 });
@@ -239,6 +299,9 @@ $('#model-heading').closest('section').addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target,payload=modelPayload(form);
   if(modelTests.get(payload.id)?.testing)return;
+  if(payload.pricing&&(!Number.isFinite(payload.pricing.inputPerMillion)||!Number.isFinite(payload.pricing.outputPerMillion))){
+    toast('Fill both prices, or leave both blank.');return;
+  }
   let savedId;
   await action(async()=>{
     const result=await api('model-entry',payload);
@@ -246,7 +309,7 @@ $('#model-heading').closest('section').addEventListener('submit',async event=>{
     modelTests.delete(savedId);form.elements.key.value='';
     if(!payload.id)$('#new-model').replaceChildren();
   });
-  if(savedId&&payload.priority!==0&&(payload.key||state.providers[savedId]?.configured)){
+  if(savedId&&!testingAllModels&&payload.priority!==0&&(payload.key||state.providers[savedId]?.configured)){
     await testSavedModel(savedId);
   }
 });
@@ -278,17 +341,27 @@ $('#model-heading').closest('section').addEventListener('click',async event=>{
     if(useDraft&&!key)throw Error('Enter the API key to load models');
     if(isBuiltin&&key)throw Error('Save the replacement key first, then load models');
     button.textContent='Loading…';
-    const {models}=useDraft?await api('provider-models',{baseUrl,key}):
-      await api('provider-models?provider='+encodeURIComponent(id));
+    const catalog=await api('provider-models',useDraft?{baseUrl,key}:{provider:id});
+    const {models,pricing={}}=catalog;
     const current=modelPayload(form);
     if(!form.isConnected||current.baseUrl!==baseUrl||current.key!==key)return;
     if(!models.length)throw Error('This provider returned no models. Enter a model ID manually.');
-    const options=models.map(model=>`<option value="${esc(model)}">${esc(model)}</option>`).join('');
+    modelCatalogs.set(form,new Map(Object.entries(pricing)));
+    if(Object.hasOwn(pricing,current.model))showModelPrice(form,pricing[current.model]);
+    else if(!useDraft&&current.model===state.config.modelEntries?.[id]?.model&&Object.hasOwn(catalog,'savedPricing'))showModelPrice(form,catalog.savedPricing);
+    if(Object.hasOwn(catalog,'savedPricing')&&state.config.modelEntries?.[id]){
+      state.config.modelEntries[id].pricing=catalog.savedPricing;
+    }
+    const options=models.map(model=>{
+      const price=Object.hasOwn(pricing,model)?pricing[model]:null;
+      const suffix=price?` · $${price.inputPerMillion} in / $${price.outputPerMillion} out per 1M`:'';
+      return `<option value="${esc(model)}">${esc(model+suffix)}</option>`;
+    }).join('');
     form.querySelector('datalist').innerHTML=options;
     form.elements.catalogModel.innerHTML='<option value="">Select a model</option>'+options;
     form.querySelector('[data-model-picker]').hidden=false;
     form.elements.catalogModel.focus();
-    toast(`${models.length} model IDs loaded`);
+    toast(`${models.length} models loaded${Object.keys(pricing).length?' with catalog pricing':''}`);
   }catch(error){toast(error.message);}finally{button.disabled=false;if(kind==='catalog')button.textContent='Load models';}
 });
 

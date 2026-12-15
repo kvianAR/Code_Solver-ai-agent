@@ -24,6 +24,11 @@ export function validateConfig(input) {
     if(!/^model-[a-f0-9]{32}$/.test(id)||!entry||typeof entry.label!=='string'||!entry.label.trim()||entry.label.length>80||
       typeof entry.model!=='string'||!/^[a-zA-Z0-9._:/-]{1,200}$/.test(entry.model))throw Error('Invalid model entry');
     entry.baseUrl=modelBaseUrl(entry.baseUrl);
+    if(entry.pricing!=null){
+      const rate=entry.pricing;
+      if(!['manual','catalog'].includes(rate.source)||!['inputPerMillion','outputPerMillion'].every(k=>Number.isFinite(rate[k])&&rate[k]>=0&&rate[k]<=10000))throw Error('Enter valid input and output prices');
+      entry.pricing={inputPerMillion:rate.inputPerMillion,outputPerMillion:rate.outputPerMillion,source:rate.source};
+    }
   }
   for(const [id,rank] of Object.entries(c.modelPriorities)){
     if(!(['groq','gemini','coarena'].includes(id)||Object.hasOwn(c.modelEntries,id))||

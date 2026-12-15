@@ -5,6 +5,13 @@
   const failure=row=>['Failed','Rejected'].includes(row.status);
   const token=n=>Number.isFinite(n)?n.toLocaleString():'—';
 
+  function requestCost(row){
+    if(!Number.isFinite(row.cost))return ['Model test','Generate draft','Assistance'].includes(row.stage)?'Unknown':'—';
+    const amount=row.cost===0?'$0.00':row.cost<0.00000001?'$'+row.cost.toExponential(2):'$'+row.cost.toFixed(8);
+    const source={reported:'Actual',estimated:'Est.',free:'Free'}[row.costSource]||'Est.';
+    return `${amount}<small>${source}</small>`;
+  }
+
   function render(){
     const day=new Intl.DateTimeFormat('en-CA',{timeZone:state.config.timezone,dateStyle:'short'});
     const today=day.format(new Date());
@@ -28,7 +35,7 @@
         <td>${token(row.inputTokens)}</td><td>${token(row.outputTokens)}</td>
         <td>${row.estimatedTotal?'~':''}${token(row.totalTokens)}</td>
         <td>${Number.isFinite(row.durationMs)?(row.durationMs/1000).toFixed(1)+' s':'—'}</td>
-        <td>${Number.isFinite(row.cost)?'$'+row.cost.toFixed(6):row.stage==='Model test'||row.stage==='Generate draft'||row.stage==='Assistance'?'Unknown':'—'}</td></tr>`;
+        <td>${requestCost(row)}</td></tr>`;
     }).join('')).join('');
     $('#request-count').textContent=filtered.length?`Showing ${Math.min(filtered.length,limit)} of ${filtered.length} events · ${state.config.timezone}`:'No requests match these filters.';
     $('#request-more').hidden=filtered.length<=limit;

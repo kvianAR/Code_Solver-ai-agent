@@ -480,7 +480,7 @@ test('provider catalog loads with a draft key before any model is saved',async t
   assert.equal((await post({...draft,baseUrl:'http://openrouter.ai/api/v1'})).status,400);
   const response=await post(draft);
   assert.equal(response.status,200);
-  assert.deepEqual(await response.json(),{models:['example/model']});
+  assert.deepEqual(await response.json(),{models:['example/model'],pricing:{}});
   assert.equal(calls,1);
   assert.deepEqual(store.state.config.modelEntries,{});
   assert.deepEqual(store.state.secrets,{});
@@ -566,4 +566,92 @@ test('model tests log separate token counts and failures behind authentication',
   ]);
   assert.ok(!JSON.stringify(rows).includes('fixture-key'));
   assert.deepEqual(new Store(store.dir).state.requestLogs,rows);
+});
+
+test('OpenRouter catalog sync refreshes pricing and preserves earlier request costs',async t=>{
+  const {store,platform,agent}=fixture(t);
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const request=globalThis.fetch,base='http://127.0.0.1:'+server.address().port+'/api/';
+  const headers={Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'};
+  const get=path=>request(base+path,{headers}).then(r=>r.json());
+  const post=(path,data)=>request(base+path,{method:'POST',headers,body:JSON.stringify(data)}).then(async r=>{
+    assert.equal(r.status,200);return r.json();
+  });
+  const baseUrl='https://openrouter.ai/api/v1',model='z-ai/glm-5.3-flash',freeModel='vendor/example:free';
+  let promptPrice='0.000000074',reportedCost,includeGlm=true,finishReason;
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url===baseUrl+'/models')return Response.json({data:[
+      ...(includeGlm?[{id:model,pricing:{prompt:promptPrice,completion:'0.00000024'}}]:[]),
+      {id:freeModel,pricing:{prompt:'0',completion:'0'}},
+      {id:'invalid',pricing:{prompt:'',completion:'0'}}
+    ]});
+    assert.equal(url,baseUrl+'/chat/completions');
+    return Response.json({choices:[{finish_reason:finishReason,message:{content:'{"ok":true}'}}],
+      usage:{prompt_tokens:19,completion_tokens:50,total_tokens:69,cost:reportedCost}});
+  });
+  const draft=await post('provider-models',{baseUrl,key:'demo'});
+  assert.deepEqual(draft.pricing[model],{inputPerMillion:0.074,outputPerMillion:0.24,source:'catalog'});
+  assert.equal(draft.pricing.invalid,undefined);
+  assert.equal(draft.pricing[freeModel].inputPerMillion,0);
+  const entry={baseUrl,model,label:'GLM',priority:1};
+  const {id}=await post('model-entry',{...entry,key:'demo',pricing:draft.pricing[model]});
+  await post('provider-test',{provider:id});
+  promptPrice='0.000000037';
+  assert.equal((await post('provider-models',{provider:id})).savedPricing.inputPerMillion,0.037);
+  assert.equal(new Store(store.dir).state.config.modelEntries[id].pricing.inputPerMillion,0.037);
+  await post('provider-test',{provider:id});
+  reportedCost=0;
+  await post('provider-test',{provider:id});
+  reportedCost=undefined;
+  const {id:freeId}=await post('model-entry',{...entry,model:freeModel,key:'demo',pricing:draft.pricing[freeModel]});
+  await post('provider-test',{provider:freeId});
+  const {rows}=await get('request-logs');
+  assert.deepEqual(rows.map(r=>r.costSource),['free','reported','estimated','estimated']);
+  assert.deepEqual(rows.map(r=>r.cost.toFixed(9)),['0.000000000','0.000000000','0.000012703','0.000013406']);
+  includeGlm=false;
+  assert.equal((await post('provider-models',{provider:id})).savedPricing,null);
+  assert.equal(store.state.config.modelEntries[id].pricing,undefined);
+  reportedCost=0.00001;finishReason='length';
+  const truncated=await request(base+'provider-test',{method:'POST',headers,body:JSON.stringify({provider:id})});
+  assert.equal(truncated.status,400);
+  const failed=(await get('request-logs')).rows[0];
+  assert.equal(failed.status,'Failed');
+  assert.equal(failed.costSource,'reported');
+  assert.equal(failed.cost,0.00001);
+  await post('model-entry',{...entry,id,pricing:draft.pricing[model],key:''});
+  await post('model-entry',{...entry,id,model:'vendor/changed',key:''});
+  assert.equal(store.state.config.modelEntries[id].pricing,undefined);
+});
+
+
+test('overlapping model tests for the same entry send only one provider request',async t=>{
+  const {store,platform,agent}=fixture(t);
+  store.setSecret('groq','fixture-key');
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const request=globalThis.fetch,base='http://127.0.0.1:'+server.address().port+'/api/';
+  const headers={Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'};
+  const providerStarted=Promise.withResolvers(),providerFinished=Promise.withResolvers();
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async ()=>{
+    calls++;providerStarted.resolve();
+    await providerFinished.promise;
+    return Response.json({choices:[{message:{content:'{"ok":true}'}}]});
+  });
+  const post=(path,data)=>request(base+path,{method:'POST',headers,body:JSON.stringify(data)});
+  const active=post('provider-test',{provider:'groq'});
+  try{
+    await providerStarted.promise;
+    assert.equal((await post('provider-test',{provider:'groq'})).status,409);
+  }finally{providerFinished.resolve();}
+  assert.equal((await active).status,200);
+  assert.equal(calls,1);
+  assert.equal(store.state.requestLogs.length,1);
+  store.state.config.providerPricing.groq={inputPerMillion:0.5,outputPerMillion:1};
+  const changed=await post('model-entry',{id:'groq',model:'another-model',key:'',priority:1});
+  assert.equal(changed.status,200);
+  assert.equal(store.state.config.providerPricing.groq,null);
 });

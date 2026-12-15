@@ -6,7 +6,7 @@ export function reserveUsage(store,date,provider,sessionId,prompt,maxOutputToken
   sessionId=typeof sessionId==='string'&&/^[\w:.-]{1,160}$/.test(sessionId)&&!['__proto__','constructor','prototype'].includes(sessionId)?sessionId:'manual:'+date;
   const session=usage.sessions[sessionId]||{tokens:0,calls:0,estimatedCostUSD:0,unpricedCalls:0,startedAt:new Date().toISOString()};
   const totals=usage.providers[provider]||{tokens:0,calls:0,estimatedCostUSD:0,estimatedCalls:0,unpricedCalls:0};
-  const rate=provider==='local'?{inputPerMillion:0,outputPerMillion:0}:c.providerPricing?.[provider];
+  const rate=provider==='local'?{inputPerMillion:0,outputPerMillion:0}:c.modelEntries?.[provider]?.pricing??c.providerPricing?.[provider];
   const priced=rate&&Number.isFinite(rate.inputPerMillion)&&Number.isFinite(rate.outputPerMillion);
   const cost=priced?(input*rate.inputPerMillion+maxOutputTokens*rate.outputPerMillion)/1e6:0;
   if(usage.tokens+tokens>c.dailyTokenBudget)throw Error('Daily token budget reached');
@@ -36,11 +36,17 @@ export function reserveUsage(store,date,provider,sessionId,prompt,maxOutputToken
     const valid=value=>Number.isInteger(value)&&value>=0&&value<=1e7;
     const actual=valid(result.tokens)?result.tokens:tokens;
     const split=valid(result.inputTokens)&&valid(result.outputTokens)&&result.inputTokens+result.outputTokens<=actual;
-    const actualCost=priced&&split?(result.inputTokens*rate.inputPerMillion+result.outputTokens*rate.outputPerMillion)/1e6:cost;
+    const reported=Number.isFinite(result.reportedCost)&&result.reportedCost>=0;
+    const free=priced&&rate.inputPerMillion===0&&rate.outputPerMillion===0;
+    const estimate=priced&&split?(result.inputTokens*rate.inputPerMillion+result.outputTokens*rate.outputPerMillion)/1e6:cost;
+    const actualCost=reported?result.reportedCost:estimate;
+    if(reported&&!priced){totals.unpricedCalls--;session.unpricedCalls--;}
     for(const item of [usage,session,totals]){item.tokens=Math.max(0,item.tokens-tokens+actual);item.estimatedCostUSD=Math.max(0,item.estimatedCostUSD-cost+actualCost);}
     if(split)totals.estimatedCalls--;
     store.save();
-    return {tokens:actual,estimatedCostUSD:priced?actualCost:null,estimated:!split};
+    return {tokens:actual,estimatedCostUSD:priced||reported?actualCost:null,estimated:!split,
+      requestCostUSD:reported||priced&&split||free?actualCost:null,
+      costSource:reported?'reported':free?'free':priced&&split?'estimated':null};
   }};
 }
 import {dailyProtection} from './daily-readiness.mjs';

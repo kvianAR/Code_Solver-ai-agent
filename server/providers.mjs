@@ -1,3 +1,4 @@
+export const OPENROUTER_BASE='https://openrouter.ai/api/v1';
 export class ProviderError extends Error {
   constructor(message,kind='temporary',retryAfter=0) {super(message);this.kind=kind;this.retryAfter=retryAfter;}
 }
@@ -65,18 +66,28 @@ export async function complete(provider,key,model,prompt,config) {
   } else throw new ProviderError('Unknown AI provider','request');
   const r=await requestJSON(url,{method:'POST',headers,body:JSON.stringify(body),redirect:'error'},config.requestTimeoutSeconds*1000);
   const text=anthropic?r.content?.filter(part=>part.type==='text').map(part=>part.text).join(''):gemini?r.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join(''):r.choices?.[0]?.message?.content;
-  if (typeof text!=='string'||!text.trim()) throw new ProviderError('Provider returned no solution','output');
-  const finish=anthropic?r.stop_reason:gemini?r.candidates?.[0]?.finishReason:r.choices?.[0]?.finish_reason;
-  if(['length','MAX_TOKENS','max_tokens'].includes(finish))throw new ProviderError('Provider response was truncated before a complete solution','output');
+  const reportedCost=base===OPENROUTER_BASE&&Number.isFinite(r.usage?.cost)&&r.usage.cost>=0?r.usage.cost:undefined;
+  let usage={tokens:r.usage?.total_tokens,inputTokens:r.usage?.prompt_tokens,outputTokens:r.usage?.completion_tokens,reportedCost};
   if(anthropic){
-    const inputTokens=(r.usage?.input_tokens||0)+(r.usage?.cache_creation_input_tokens||0)+(r.usage?.cache_read_input_tokens||0);
+    const inputTokens=r.usage?(r.usage.input_tokens||0)+(r.usage.cache_creation_input_tokens||0)+(r.usage.cache_read_input_tokens||0):undefined;
     const outputTokens=r.usage?.output_tokens;
-    return {text,inputTokens:r.usage?inputTokens:undefined,outputTokens,tokens:Number.isFinite(outputTokens)?inputTokens+outputTokens:undefined};
+    usage={inputTokens,outputTokens,tokens:Number.isFinite(inputTokens)&&Number.isFinite(outputTokens)?inputTokens+outputTokens:undefined};
+  }else if(gemini){
+    const inputTokens=r.usageMetadata?.promptTokenCount,tokens=r.usageMetadata?.totalTokenCount;
+    const outputTokens=Number.isFinite(tokens)&&Number.isFinite(inputTokens)?tokens-inputTokens:r.usageMetadata?.candidatesTokenCount;
+    usage={tokens,inputTokens,outputTokens};
   }
-  const geminiOutput=Number.isFinite(r.usageMetadata?.totalTokenCount)&&Number.isFinite(r.usageMetadata?.promptTokenCount)?r.usageMetadata.totalTokenCount-r.usageMetadata.promptTokenCount:r.usageMetadata?.candidatesTokenCount;
-  return {text,tokens:gemini?r.usageMetadata?.totalTokenCount:r.usage?.total_tokens,inputTokens:gemini?r.usageMetadata?.promptTokenCount:r.usage?.prompt_tokens,outputTokens:gemini?geminiOutput:r.usage?.completion_tokens};
+  const outputError=message=>Object.assign(new ProviderError(message,'output'),{usage});
+  if (typeof text!=='string'||!text.trim()) throw outputError('Provider returned no solution');
+  const finish=anthropic?r.stop_reason:gemini?r.candidates?.[0]?.finishReason:r.choices?.[0]?.finish_reason;
+  if(['length','MAX_TOKENS','max_tokens'].includes(finish))throw outputError('Provider response was truncated before a complete solution');
+  return {text,...usage};
 }
 export async function listModels(provider,key,config) {
+  return (await modelCatalog(provider,key,config)).models;
+}
+
+export async function modelCatalog(provider,key,config) {
   const entry=config.modelEntries?.[provider];
   const anthropic=entry?.baseUrl==='https://api.anthropic.com/v1';
   const gemini=provider==='gemini'||entry?.baseUrl==='https://generativelanguage.googleapis.com/v1beta';
@@ -88,7 +99,19 @@ export async function listModels(provider,key,config) {
     gemini?{'x-goog-api-key':key}:{Authorization:`Bearer ${key}`};
   const data=await requestJSON(url,{headers,redirect:'error'},config.requestTimeoutSeconds*1000);
   const models=gemini?(data.models||[]).filter(m=>m.supportedGenerationMethods?.includes('generateContent')).map(m=>m.name.replace(/^models\//,'')):(data.data||[]).map(m=>m.id);
-  return models.filter(id=>typeof id==='string').sort();
+  const catalog={models:models.filter(id=>typeof id==='string').sort()};
+  if(entry?.baseUrl===OPENROUTER_BASE){
+    const perMillion=value=>{
+      if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return NaN;
+      return Number((Number(value)*1e6).toPrecision(12));
+    };
+    catalog.pricing=Object.fromEntries((data.data||[]).flatMap(row=>{
+      const inputPerMillion=perMillion(row.pricing?.prompt),outputPerMillion=perMillion(row.pricing?.completion);
+      return typeof row.id==='string'&&[inputPerMillion,outputPerMillion].every(n=>Number.isFinite(n)&&n>=0&&n<=10000)?
+        [[row.id,{inputPerMillion,outputPerMillion,source:'catalog'}]]:[];
+    }));
+  }
+  return catalog;
 }
 export function solutionPrompt(problem,language,feedback='',style='natural') {
   const presentation=style==='natural'
