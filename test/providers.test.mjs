@@ -97,3 +97,37 @@ test('Coarena uses its documented OpenAI-compatible endpoint and bearer key',asy
   assert.deepEqual(await listModels('coarena','coarena-test-key',config),['model-a','model-b']);
  }finally{globalThis.fetch=original;}
 });
+
+test('Anthropic and OpenAI presets call their native APIs with the right token fields',async()=>{
+ const {listModels}=await import('../server/providers.mjs');
+ const config={requestTimeoutSeconds:5,maxOutputTokens:512,modelEntries:{
+   claude:{baseUrl:'https://api.anthropic.com/v1'},gpt:{baseUrl:'https://api.openai.com/v1'}
+ }};
+ const original=globalThis.fetch;
+ try{
+  globalThis.fetch=async(url,options)=>{
+    const headers=options.headers;
+    if(url==='https://api.anthropic.com/v1/models'){
+      assert.equal(headers['x-api-key'],'test-key');
+      return Response.json({data:[{id:'claude-test'}]});
+    }
+    const body=JSON.parse(options.body);
+    assert.equal(options.redirect,'error');
+    if(url==='https://api.anthropic.com/v1/messages'){
+      assert.equal(headers['x-api-key'],'test-key');
+      assert.equal(headers['anthropic-version'],'2023-06-01');
+      assert.equal(body.max_tokens,512);
+      return Response.json({content:[{type:'thinking',thinking:'draft'},{type:'text',text:'answer'}],usage:{input_tokens:5,output_tokens:7}});
+    }
+    assert.equal(url,'https://api.openai.com/v1/chat/completions');
+    assert.equal(headers.Authorization,'Bearer test-key');
+    assert.equal(body.max_completion_tokens,512);
+    assert.equal(body.max_tokens,undefined);
+    return Response.json({choices:[{message:{content:'answer'}}]});
+  };
+  assert.deepEqual(await listModels('claude','test-key',config),['claude-test']);
+  const result=await complete('claude','test-key','claude-test','prompt',config);
+  assert.equal(result.text,'answer');assert.equal(result.tokens,12);
+  assert.equal((await complete('gpt','test-key','gpt-test','prompt',config)).text,'answer');
+ }finally{globalThis.fetch=original;}
+});

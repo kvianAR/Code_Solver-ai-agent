@@ -9,10 +9,15 @@ import {recoverBlockedPreflight,recoverRefusedSubmission,repairQuestionForProvid
 const source=readFileSync(new URL('../extension/background.js',import.meta.url),'utf8')
   .replace(/^import .*?;\n/gm,'');
 
+  const clock=Date.parse('2026-10-06T06:30:00Z');
+  class TestDate extends Date{
+    constructor(...args){super(...(args.length?args:[clock]));}
+    static now(){return clock;}
+  }
 async function runPoll(due,precheck=false,sessionResponse={ok:true,value:{signedIn:true,username:'TestUser'}},overrides={}){
   const requests=[],messages=[],tabs=[],created=[],removed=[],notifications=[],started=[],saved={connection:{url:'http://127.0.0.1:8787',token:'test'},
     leetcodeRuns:{},leetcodeAccount:'TestUser',contestCalendarVersion:2,
-    contestCalendarUpdatedAt:Date.now(),leetcodeContests:[]};
+    contestCalendarUpdatedAt:TestDate.now(),leetcodeContests:[]};
   Object.assign(saved,overrides);
   const config={autoMode:true,dailyStartTime:due?'00:00':'23:59',timezone:'Asia/Kolkata',
     dailyQuestionCount:2,reviewBeforeSubmit:true,leetcode:{enabled:true}};
@@ -44,7 +49,7 @@ async function runPoll(due,precheck=false,sessionResponse={ok:true,value:{signed
     localClock:()=>({date:'2026-10-06',time:'12:00'}),dailyRunForAccount:()=>null,
     latestArchivedAutomaticRun:()=>null,automaticRetryDecision:()=>({due}),loginPrecheckDue:()=>precheck,
     archiveRetryableAutomaticRun:()=>false,shouldRetryForLaterSchedule:()=>false,
-    fetch:async url=>{requests.push(url);return {ok:true,json:async()=>state};},Date,crypto:{randomUUID:()=>''},
+    fetch:async url=>{requests.push(url);return {ok:true,json:async()=>state};},Date:TestDate,crypto:{randomUUID:()=>''},
     setInterval(){},setTimeout,clearTimeout,AbortSignal,URL});
   for(let i=0;i<20&&!saved.lastPollAt;i++)await new Promise(resolve=>setImmediate(resolve));
   for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
@@ -55,10 +60,12 @@ async function runPoll(due,precheck=false,sessionResponse={ok:true,value:{signed
 test('idle scheduler does not open LeetCode; a due run closes its temporary tab',async()=>{
   const idle=await runPoll(false);
   assert.equal(idle.created.length,0);
+  assert.equal(idle.saved.dailyDiagnostic.kind,'scheduled');
   const due=await runPoll(true);
   assert.equal(due.created.length,1);
   assert.deepEqual(due.removed,[7]);
   assert.equal(due.tabs.length,0);
+  assert.equal(due.saved.browserRequestLogs[0].stage,'Daily scheduler');
 });
 
 test('early login check closes its temporary tab before the scheduled run',async()=>{
@@ -76,6 +83,17 @@ test('temporary session check failure does not claim logout or start an unverifi
   assert.equal(checked.started.length,0);
   assert.equal(checked.requests.some(url=>url.endsWith('/extension/login-required')),false);
   assert.deepEqual(checked.removed,[7]);
+  assert.equal(checked.saved.browserRequestLogs[0].httpStatus,503);
+});
+
+test('a due run recovers from a temporary session check failure within five minutes',async()=>{
+  const recentFailure={lastPollAt:TestDate.now()-60000,lastAgentLoginCheckAt:TestDate.now()-4*60000,
+    leetcodeSession:{status:'unavailable'}};
+  const early=await runPoll(true,false,undefined,recentFailure);
+  assert.equal(early.created.length,0);
+  assert.equal(early.saved.dailyDiagnostic.kind,'connection');
+  const retried=await runPoll(true,false,undefined,{...recentFailure,lastAgentLoginCheckAt:TestDate.now()-5*60000});
+  assert.equal(retried.started.length,1);
 });
 
 test('confirmed sign-out clears the account and asks for login once',async()=>{
@@ -93,20 +111,20 @@ test('confirmed sign-out clears the account and asks for login once',async()=>{
 
 test('a wake-up catch-up retains accepted archived work instead of starting the allotment from zero',async()=>{
   const run={mode:'automatic',date:'2026-10-06',username:'TestUser',tasks:[{status:'accepted',problem:{titleSlug:'daily-qotd',selection:'QOTD'}}]};
-  const result=await runPoll(true,false,undefined,{lastPollAt:Date.now()-3600000,leetcodeRuns:{archive:run}});
+  const result=await runPoll(true,false,undefined,{lastPollAt:TestDate.now()-3600000,leetcodeRuns:{archive:run}});
   assert.equal(result.started.length,1);assert.equal(result.started[0][5].length,1);
-  assert.equal(result.saved.wakeRecovery.acceptedRetained,1);assert.match(result.saved.dailyDiagnostic.message,/resumed now/);
+  assert.equal(result.saved.wakeRecovery.acceptedRetained,1);assert.match(result.saved.dailyDiagnostic.message,/resumed after an interruption/);
 });
 
 test('an active LeetCode cooldown suppresses all browser requests and arms an exact automatic retry',async()=>{
-  const until=new Date(Date.now()+120000).toISOString();
+  const until=new Date(TestDate.now()+120000).toISOString();
   const result=await runPoll(true,false,undefined,{leetcodeCooldown:{until,failures:1}});
   assert.equal(result.started.length,0);assert.equal(result.created.length,0);assert.equal(result.saved.dailyDiagnostic.kind,'retrying');assert.equal(result.saved.dailyDiagnostic.nextRetryAt,until);
 });
 
 test('due manual batches verify login and resume before the daily schedule time',async()=>{
  const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
- const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeRuns:{pending:{id:'pending',date,mode:'manual',username:'TestUser',target:5,status:'retrying',reviewBeforeSubmit:false,nextRetryAt:new Date(Date.now()-60000).toISOString(),tasks:[]}}});
+ const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeRuns:{pending:{id:'pending',date,mode:'manual',username:'TestUser',target:5,status:'retrying',reviewBeforeSubmit:false,nextRetryAt:new Date(TestDate.now()-60000).toISOString(),tasks:[]}}});
  assert.equal(f.started.length,1);assert.equal(f.started[0][1],true);assert.equal(f.started[0][2],5);assert.equal(f.started[0][3],'TestUser');assert.equal(f.started[0][0].reviewBeforeSubmit,false);
 });
 
@@ -124,6 +142,6 @@ test('Solve this question submits the active unsolved LeetCode tab even when lea
 });
 test('scheduled current-question recovery retains its exact slug and submission mode',async()=>{
  const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
- const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeRuns:{pending:{id:'pending-current',date,mode:'manual',username:'TestUser',target:1,requestedSlug:'two-sum',reviewBeforeSubmit:false,status:'retrying',nextRetryAt:new Date(Date.now()-60000).toISOString(),tasks:[]}}});
+ const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeRuns:{pending:{id:'pending-current',date,mode:'manual',username:'TestUser',target:1,requestedSlug:'two-sum',reviewBeforeSubmit:false,status:'retrying',nextRetryAt:new Date(TestDate.now()-60000).toISOString(),tasks:[]}}});
  assert.equal(f.started.length,1);assert.equal(f.started[0][4],'two-sum');assert.equal(f.started[0][0].reviewBeforeSubmit,false);
 });

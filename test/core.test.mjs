@@ -267,11 +267,29 @@ test('saved models on one endpoint follow priority with encrypted credentials an
   assert.equal((await post('model-entry',{...entry('first',1,''),id:first.id,baseUrl:'https://another.example/v1'})).status,400);
   const state=await (await fetch(base+'state',{headers})).text();
   assert.ok(!state.includes('first-secret')&&!state.includes('second-secret'));
+  assert.equal(JSON.parse(state).eligibleProviders[0],first.id);
+  assert.equal(JSON.parse(state).eligibleProviders.length,2);
   const problem={title:'Example',titleSlug:'example',statement:'Return a string',starterCode:'class Solution: pass'};
   const result=await post('leetcode/solve',{problem,automatic:true,sessionId:'automatic:test'});
   assert.equal(result.status,200,await result.clone().text());
   assert.deepEqual(calls,['first','fallback']);
+  const log=await (await fetch(base+'request-logs',{headers})).json();
+  assert.deepEqual(log.rows.map(row=>[row.model,row.status,row.totalTokens]),[
+    ['fallback','Passed',40],['first','Failed',null]
+  ]);
+  assert.ok(!JSON.stringify(log).includes('second-secret'));
   assert.equal((await result.json()).approach,'stack');
+  delete store.state.providerCooldowns[first.id];
+  calls.length=0;
+  const backupId=Object.keys(store.state.config.modelEntries).find(id=>id!==first.id);
+  const resumed=await post('leetcode/solve',{problem,automatic:true,sessionId:'automatic:test',resumeModel:backupId});
+  assert.equal(resumed.status,200);
+  assert.deepEqual(calls,['fallback']);
+  store.setSecret('groq','built-in-key');
+  assert.equal((await post('model-entry',{id:'groq',key:'',remove:true})).status,200);
+  assert.deepEqual(store.state.config.removedBuiltinModels,['groq']);
+  assert.equal(store.state.config.modelPriorities.groq,0);
+  assert.equal(store.state.secrets.groq,undefined);
 });
 
 test('learning stages use session budgets and do not expose a solution on a hint request',async t=>{
@@ -437,4 +455,115 @@ test('legacy imported provider settings migrate to a selectable three-provider o
  const {store}=fixture(t);const legacy=structuredClone(store.state.config);delete legacy.models.coarena;legacy.providerOrder=['groq','gemini'];
  const updated=validateConfig(legacy);assert.deepEqual(updated.providerOrder,['groq','gemini','coarena']);assert.equal(updated.models.coarena,'claude-fable-5-2');
  assert.deepEqual(legacy.providerOrder,['groq','gemini']);
+});
+
+test('provider catalog loads with a draft key before any model is saved',async t=>{
+  const {store,platform,agent}=fixture(t);
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const route='http://127.0.0.1:'+server.address().port+'/api/provider-models';
+  const request=globalThis.fetch;
+  const post=(data,authenticated=true)=>request(route,{method:'POST',headers:{
+    'Content-Type':'application/json',...(authenticated?{Authorization:'Bearer '+store.state.adminToken}:{})
+  },body:JSON.stringify(data)});
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    calls++;
+    assert.equal(url,'https://openrouter.ai/api/v1/models');
+    assert.equal(options.headers.Authorization,'Bearer draft-key');
+    assert.equal(options.redirect,'error');
+    return Response.json({data:[{id:'example/model'}]});
+  });
+  const draft={baseUrl:'https://openrouter.ai/api/v1/',key:'draft-key'};
+  assert.equal((await post(draft,false)).status,401);
+  assert.equal((await post({...draft,baseUrl:'http://openrouter.ai/api/v1'})).status,400);
+  const response=await post(draft);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{models:['example/model']});
+  assert.equal(calls,1);
+  assert.deepEqual(store.state.config.modelEntries,{});
+  assert.deepEqual(store.state.secrets,{});
+});
+
+test('model priority inserts a fallback at an occupied rank and shifts the following ranks',async t=>{
+  const {store,platform,agent}=fixture(t);
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port+'/api/model-entry';
+  const post=async data=>{
+    const response=await fetch(base,{method:'POST',headers:{Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const result=await response.json();
+    assert.equal(response.status,200,result.error);
+    return result.id;
+  };
+  const c=store.state.config;
+  c.modelRouting=true;
+  c.modelPriorities={groq:3,coarena:7,gemini:0};
+  const entry={label:'Example',baseUrl:'https://example.com/v1',model:'example-model',key:'fixture-key'};
+  const backup=await post({...entry,priority:null});
+  const id=await post({...entry,priority:null});
+  await post({...entry,id,key:'',priority:3});
+  assert.deepEqual(store.state.config.modelPriorities,{groq:4,coarena:8,gemini:0,[backup]:null,[id]:3});
+  await post({...entry,id,key:'',priority:3});
+  assert.equal(store.state.config.modelPriorities.coarena,8);
+  await post({...entry,id,key:'',priority:8});
+  assert.deepEqual(store.state.config.modelPriorities,{groq:3,coarena:7,gemini:0,[backup]:null,[id]:8});
+  await post({id:'coarena',remove:true,key:''});
+  assert.deepEqual(store.state.config.modelPriorities,{groq:1,coarena:0,gemini:0,[backup]:null,[id]:2});
+  await post({id,remove:true,key:''});
+  assert.deepEqual(store.state.config.modelPriorities,{groq:1,coarena:0,gemini:0,[backup]:null});
+});
+
+test('fallback preserves the available retry time when another provider rejects its key',async t=>{
+  const {store,platform,agent}=fixture(t,{complete:async provider=>{
+    if(provider==='groq')throw new ProviderError('Rate limited','rate',120);
+    throw new ProviderError('Key rejected','key');
+  }});
+  store.state.config.leetcode.enabled=true;
+  store.state.config.modelRouting=true;
+  store.state.config.providerOrder=['groq','gemini'];
+  store.setSecret('groq','fixture-groq');
+  store.setSecret('gemini','fixture-gemini');
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/leetcode/solve',{
+    method:'POST',headers:{Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'},
+    body:JSON.stringify({problem:{title:'Example',titleSlug:'example',statement:'Return the answer',starterCode:'class Solution: pass'},automatic:true})
+  });
+  const result=await response.json();
+  assert.equal(response.status,503);
+  assert.equal(result.kind,'temporary');
+  assert.equal(result.retryAt,store.state.providerCooldowns.groq.until);
+  assert.equal(store.state.disabledProviders.gemini.kind,'key');
+});
+
+test('model tests log separate token counts and failures behind authentication',async t=>{
+  const {store,platform,agent}=fixture(t);
+  store.setSecret('groq','fixture-key');
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port+'/api/';
+  const request=globalThis.fetch;
+  let limit=false;
+  t.mock.method(globalThis,'fetch',async()=>{
+    if(limit)return new Response('',{status:429});
+    return Response.json({choices:[{message:{content:'{"ok":true}'}}],usage:{prompt_tokens:15,completion_tokens:25,total_tokens:40}});
+  });
+  const headers={Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'};
+  const probe=()=>request(base+'provider-test',{method:'POST',headers,body:JSON.stringify({provider:'groq'})});
+  assert.equal((await probe()).status,200);
+  limit=true;
+  assert.equal((await probe()).status,503);
+  assert.equal((await request(base+'request-logs')).status,401);
+  const {rows}=await (await request(base+'request-logs',{headers})).json();
+  assert.deepEqual(rows.map(row=>[row.stage,row.status,row.inputTokens,row.outputTokens,row.totalTokens,row.httpStatus]),[
+    ['Model test','Failed',null,null,null,429],
+    ['Model test','Passed',15,25,40,null]
+  ]);
+  assert.ok(!JSON.stringify(rows).includes('fixture-key'));
+  assert.deepEqual(new Store(store.dir).state.requestLogs,rows);
 });

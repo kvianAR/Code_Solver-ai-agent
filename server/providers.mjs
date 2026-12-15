@@ -12,7 +12,7 @@ export async function requestJSON(url,options={},timeout=90000) {
     const kind=[401,403].includes(response.status)?'key': permanentQuota&&response.status!==503?'quota': response.status===429?'rate':response.status>=500?'temporary':'request';
     const messages={key:'API key invalid, expired, or forbidden',quota:'API quota or balance unavailable',rate:'API rate limit reached',temporary:'Provider temporarily unavailable',request:`Provider rejected request (${response.status}); check model and settings`};
     const retryHeader=response.headers.get('retry-after'),seconds=retryHeader&&/^\d+(?:\.\d+)?$/.test(retryHeader.trim())?Number(retryHeader):Math.ceil((Date.parse(retryHeader||'')-Date.now())/1000);
-    throw new ProviderError(messages[kind],kind,Number.isFinite(seconds)?Math.max(0,seconds):0);
+    throw Object.assign(new ProviderError(messages[kind],kind,Number.isFinite(seconds)?Math.max(0,seconds):0),{httpStatus:response.status});
   }
   try { return await response.json(); } catch {throw new ProviderError('Provider returned invalid JSON');}
 }
@@ -36,8 +36,16 @@ export async function complete(provider,key,model,prompt,config) {
     return {text,inputTokens,outputTokens,tokens:Number.isFinite(inputTokens)&&Number.isFinite(outputTokens)?inputTokens+outputTokens:undefined};
   }
   const headers={'Content-Type':'application/json'};
+  const base=config.modelEntries?.[provider]?.baseUrl;
+  const anthropic=base==='https://api.anthropic.com/v1';
+  const gemini=provider==='gemini'||base==='https://generativelanguage.googleapis.com/v1beta';
   let url,body;
-  if (provider==='gemini') {
+  if(anthropic){
+    url=base+'/messages';
+    headers['x-api-key']=key;
+    headers['anthropic-version']='2023-06-01';
+    body={model,messages:[{role:'user',content:prompt}],max_tokens:config.maxOutputTokens};
+  } else if (gemini) {
     url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     headers['x-goog-api-key']=key;
     body={contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{responseMimeType:'application/json',maxOutputTokens:config.maxOutputTokens}};
@@ -45,32 +53,41 @@ export async function complete(provider,key,model,prompt,config) {
     url='https://coarena.ai/api/v1/chat/completions';
     headers.Authorization=`Bearer ${key}`;
     body={model,messages:[{role:'user',content:prompt}],max_tokens:config.maxOutputTokens};
-  } else if (config.modelEntries?.[provider]) {
-    url=config.modelEntries[provider].baseUrl+'/chat/completions';
+  } else if (base) {
+    url=base+'/chat/completions';
     headers.Authorization=`Bearer ${key}`;
-    body={model,messages:[{role:'user',content:prompt}],max_tokens:config.maxOutputTokens};
+    const limit=base==='https://api.openai.com/v1'?'max_completion_tokens':'max_tokens';
+    body={model,messages:[{role:'user',content:prompt}],[limit]:config.maxOutputTokens};
   } else if (provider==='groq') {
     url=(config.groqBaseUrl||'https://api.groq.com/openai/v1').replace(/\/$/,'')+'/chat/completions';
     headers.Authorization=`Bearer ${key}`;
     body={model,messages:[{role:'user',content:prompt}],max_tokens:config.maxOutputTokens,...(new URL(url).hostname==='api.groq.com'?{response_format:{type:'json_object'}}:{})};
   } else throw new ProviderError('Unknown AI provider','request');
   const r=await requestJSON(url,{method:'POST',headers,body:JSON.stringify(body),redirect:'error'},config.requestTimeoutSeconds*1000);
-  const text=provider==='gemini'?r.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join(''):r.choices?.[0]?.message?.content;
+  const text=anthropic?r.content?.filter(part=>part.type==='text').map(part=>part.text).join(''):gemini?r.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join(''):r.choices?.[0]?.message?.content;
   if (typeof text!=='string'||!text.trim()) throw new ProviderError('Provider returned no solution','output');
-  const finish=provider==='gemini'?r.candidates?.[0]?.finishReason:r.choices?.[0]?.finish_reason;
-  if(['length','MAX_TOKENS'].includes(finish))throw new ProviderError('Provider response was truncated before a complete solution','output');
+  const finish=anthropic?r.stop_reason:gemini?r.candidates?.[0]?.finishReason:r.choices?.[0]?.finish_reason;
+  if(['length','MAX_TOKENS','max_tokens'].includes(finish))throw new ProviderError('Provider response was truncated before a complete solution','output');
+  if(anthropic){
+    const inputTokens=(r.usage?.input_tokens||0)+(r.usage?.cache_creation_input_tokens||0)+(r.usage?.cache_read_input_tokens||0);
+    const outputTokens=r.usage?.output_tokens;
+    return {text,inputTokens:r.usage?inputTokens:undefined,outputTokens,tokens:Number.isFinite(outputTokens)?inputTokens+outputTokens:undefined};
+  }
   const geminiOutput=Number.isFinite(r.usageMetadata?.totalTokenCount)&&Number.isFinite(r.usageMetadata?.promptTokenCount)?r.usageMetadata.totalTokenCount-r.usageMetadata.promptTokenCount:r.usageMetadata?.candidatesTokenCount;
-  return {text,tokens:provider==='gemini'?r.usageMetadata?.totalTokenCount:r.usage?.total_tokens,inputTokens:provider==='gemini'?r.usageMetadata?.promptTokenCount:r.usage?.prompt_tokens,outputTokens:provider==='gemini'?geminiOutput:r.usage?.completion_tokens};
+  return {text,tokens:gemini?r.usageMetadata?.totalTokenCount:r.usage?.total_tokens,inputTokens:gemini?r.usageMetadata?.promptTokenCount:r.usage?.prompt_tokens,outputTokens:gemini?geminiOutput:r.usage?.completion_tokens};
 }
 export async function listModels(provider,key,config) {
-  const entry=config.modelEntries?.[provider],openAICompatible=!!entry||provider==='groq'||provider==='coarena';
+  const entry=config.modelEntries?.[provider];
+  const anthropic=entry?.baseUrl==='https://api.anthropic.com/v1';
+  const gemini=provider==='gemini'||entry?.baseUrl==='https://generativelanguage.googleapis.com/v1beta';
   let url='https://generativelanguage.googleapis.com/v1beta/models';
   if(entry)url=entry.baseUrl+'/models';
   if(provider==='coarena')url='https://coarena.ai/api/v1/models';
   if(provider==='groq')url=(config.groqBaseUrl||'https://api.groq.com/openai/v1').replace(/\/$/,'')+'/models';
-  const headers=openAICompatible?{Authorization:`Bearer ${key}`}:{'x-goog-api-key':key};
+  const headers=anthropic?{'x-api-key':key,'anthropic-version':'2023-06-01'}:
+    gemini?{'x-goog-api-key':key}:{Authorization:`Bearer ${key}`};
   const data=await requestJSON(url,{headers,redirect:'error'},config.requestTimeoutSeconds*1000);
-  const models=openAICompatible?(data.data||[]).map(m=>m.id):(data.models||[]).filter(m=>m.supportedGenerationMethods?.includes('generateContent')).map(m=>m.name.replace(/^models\//,''));
+  const models=gemini?(data.models||[]).filter(m=>m.supportedGenerationMethods?.includes('generateContent')).map(m=>m.name.replace(/^models\//,'')):(data.data||[]).map(m=>m.id);
   return models.filter(id=>typeof id==='string').sort();
 }
 export function solutionPrompt(problem,language,feedback='',style='natural') {

@@ -14,6 +14,6 @@ export async function verifyDraft(code,starter,language,limits){
     const child=execFile('python3',['-I','-c',script],{timeout:5000,maxBuffer:10000},(error,stdout)=>{
       if(error){reject(Error('Signature checker unavailable'));return;}
       try{resolve(JSON.parse(stdout));}catch{reject(Error('Invalid signature check response'));}
-    });child.stdin.end(JSON.stringify([starter,code]));
+    });child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify([starter,code]));
   });
 }

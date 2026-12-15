@@ -29,12 +29,12 @@ export function deadlineNotice(config,runs,username,diagnostic={},now=new Date()
 }
 export function connectionHealth(saved,now=Date.now()){
   const c=saved.lastState?.config,session=saved.leetcodeSession,age=now-(saved.lastConnected||0),fresh=!!saved.connection&&age<180000;
-  const ids=c?[...(c.localAI?.enabled&&!c.localAI.cloudFallback?[]:c.providerOrder||[]),...(c.localAI?.enabled?['local']:[])]:[];
+  const ids=c?.modelRouting?Object.keys(saved.lastState.providers||{}).filter(id=>id!=='local'&&c.modelPriorities?.[id]!==0&&!c.removedBuiltinModels?.includes(id)):c?[...(c.localAI?.enabled&&!c.localAI.cloudFallback?[]:c.providerOrder||[]),...(c.localAI?.enabled?['local']:[])]:[];
   const ready=ids.filter(id=>saved.lastState?.providers?.[id]?.configured&&!saved.lastState?.disabledProviders?.[id]&&!(Date.parse(saved.lastState?.providerCooldowns?.[id]?.until)>now));
   return [
     {id:'extension',ok:true,message:'Extension background is responding'},
     {id:'server',ok:fresh,message:fresh?'Server heartbeat received':saved.autoConnectDisabled?'Automatic connection is paused':saved.autoConnectError||'Server heartbeat is stale; reconnecting on the next check'},
     {id:'login',ok:session?.status==='signed-in'&&now-Date.parse(session.checkedAt)<300000,message:session?.status==='signed-in'?`Last verified account: ${session.username}`:session?.error||'LeetCode login needs checking'},
-    {id:'ai',ok:fresh&&ready.length>0,message:ready.length?`Configured providers available: ${ready.join(', ')}. Quota is not guaranteed.`:'No provider is ready; check models, keys and cooldowns'}
+    {id:'ai',ok:fresh&&ready.length>0,message:ready.length?`Configured providers available: ${ready.map(id=>c.modelEntries?.[id]?.label||id).join(', ')}. Quota is not guaranteed.`:'No provider is ready; check models, keys and cooldowns'}
   ];
 }

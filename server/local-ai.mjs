@@ -7,7 +7,7 @@ export function providerModel(config,provider){return provider==='local'?config.
 export function providerOrder(config,avoid=''){
   if(config.modelRouting){
     const entries=[...new Set([...config.providerOrder,'groq','gemini','coarena',...Object.keys(config.modelEntries||{})])];
-    return entries.filter(id=>config.modelPriorities?.[id]!==0).sort((a,b)=>
+    return entries.filter(id=>config.modelPriorities?.[id]!==0&&!config.removedBuiltinModels?.includes(id)).sort((a,b)=>
       (config.modelPriorities?.[a]??Infinity)-(config.modelPriorities?.[b]??Infinity));
   }
   if(config.providerOrder.length===1&&config.providerOrder[0]==='coarena')return ['coarena'];

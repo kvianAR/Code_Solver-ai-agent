@@ -33,7 +33,7 @@ async function autoConnect(){
 }
 function toast(message){$('#toast').textContent=message;$('#toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').hidden=true,6000);}
 async function api(route,body,method){
-  const r=await fetch(connection.url+'/api/'+route,{method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+connection.token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(['provider-test','learning'].includes(route)?180000:30000)});
+  const r=await fetch(connection.url+'/api/'+route,{method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+connection.token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(route==='provider-test'?180000:30000)});
   const value=await r.json();if(!r.ok)throw Error(value.error||'Request failed');return value;
 }
 async function loadConnection(){
@@ -100,21 +100,42 @@ function render(){
   updateModelIndicators();
   if(!$('#page-settings').contains(document.activeElement))renderSettings();
 }
+const providerPresets=new Map([
+  ['https://api.openai.com/v1','OpenAI (GPT)'],
+  ['https://api.anthropic.com/v1','Anthropic (Claude)'],
+  ['https://openrouter.ai/api/v1','OpenRouter'],
+  ['https://generativelanguage.googleapis.com/v1beta','Google Gemini'],
+  ['https://api.groq.com/openai/v1','Groq'],
+  ['https://coarena.ai/api/v1','Coarena']
+]);
+
+function providerOptions(entries,selected){
+  const saved=new Set(Object.values(entries).map(entry=>entry.baseUrl));
+  const options=[...providerPresets,...[...saved].filter(url=>!providerPresets.has(url)).map(url=>[url,new URL(url).host+' · '+url])];
+  return options.map(([url,label])=>`<option value="${esc(url)}" ${url===selected?'selected':''}>${esc(label)}</option>`).join('');
+}
+
 function modelForm(id='',entry={},rank=null,provider={}){
   const builtin=!!id&&!entry.baseUrl;
   const configured=provider.configured;
   return `<form class="model-form" data-model-id="${esc(id)}">
     <div class="form-grid">
-      ${builtin?'':`<label>Label<input name="label" required maxlength="80" value="${esc(entry.label||'')}"></label>
-        <label>API base URL<input name="baseUrl" type="url" required placeholder="https://openrouter.ai/api/v1" value="${esc(entry.baseUrl||'')}"></label>`}
+      ${builtin?'':`<label>Provider<select name="endpoint" required>
+          <option value="" ${id?'':'selected'} disabled>Select provider</option>
+          ${providerOptions(state.config.modelEntries||{},entry.baseUrl)}
+          <option value="custom">Custom</option>
+        </select></label>
+        <label data-custom-endpoint hidden>API base URL<input name="baseUrl" type="url" disabled placeholder="https://provider.example/v1" value="${esc(entry.baseUrl||'')}"></label>
+        <label>Label<input name="label" required maxlength="80" value="${esc(entry.label||'')}"></label>`}
       <label>Model ID<input name="model" required maxlength="200" list="models-${esc(id)}" value="${esc(provider.model||entry.model||'')}"><datalist id="models-${esc(id)}"></datalist></label>
       <label>Priority<input name="priority" type="number" min="0" step="1" placeholder="Fallback" value="${rank??''}"></label>
       <label>API key<input name="key" type="password" autocomplete="off" maxlength="1000" ${id?'':'required'} placeholder="${configured?'Saved · enter to replace':'Paste API key'}"></label>
+      <label data-model-picker hidden>Available models<select name="catalogModel" aria-label="Available models"></select></label>
     </div>
     ${id?'<p class="model-test-detail muted" hidden></p>':''}
-    <div class="checks"><button class="primary">Save model</button>
-      ${id?`<button type="button" data-model-action="test">Test</button><button type="button" data-model-action="catalog">Load models</button>
-        ${builtin?(configured?'<button type="button" data-model-action="clear">Clear key</button>':''):'<button type="button" data-model-action="remove">Remove</button>'}`:
+    <div class="checks"><button class="primary" type="submit">Save &amp; test</button><button type="button" data-model-action="catalog">Load models</button>
+      ${id?`<button type="button" data-model-action="test">Test</button>
+        ${builtin&&configured?'<button type="button" data-model-action="clear">Clear key</button>':''}<button type="button" data-model-action="remove">Remove</button>`:
         '<button type="button" data-model-action="cancel">Cancel</button>'}
     </div>
   </form>`;
@@ -124,7 +145,7 @@ let modelListSignature='';
 function renderModelEntries(config){
   const root=$('#provider-cards');
   const entries=config.modelEntries||{},ranks=config.modelPriorities||{};
-  const ids=[...new Set([...config.providerOrder,'groq','gemini','coarena',...Object.keys(entries)])];
+  const ids=[...new Set([...config.providerOrder,'groq','gemini','coarena',...Object.keys(entries)])].filter(id=>!config.removedBuiltinModels?.includes(id));
   const priority=id=>config.modelRouting?ranks[id]??null:config.providerOrder.includes(id)?config.providerOrder.indexOf(id)+1:null;
   ids.sort((a,b)=>(priority(a)||Infinity)-(priority(b)||Infinity));
   const signature=JSON.stringify(ids.map(id=>[id,entries[id],priority(id),state.providers[id]]));
@@ -164,13 +185,14 @@ function updateModelIndicators(){
     if(detail.textContent!==message)detail.textContent=message;
     detail.hidden=!message;
     test.disabled=!!pending?.testing;
+    row.querySelector('button[type="submit"]').disabled=!!pending?.testing;
     test.textContent=pending?.testing?'Testing…':'Test';
   }
 }
 
 function modelPayload(form){
   const f=form.elements;
-  return {id:form.dataset.modelId||undefined,label:f.label?.value.trim(),baseUrl:f.baseUrl?.value.trim(),
+  return {id:form.dataset.modelId||undefined,label:f.label?.value.trim(),baseUrl:f.endpoint?.value==='custom'?f.baseUrl.value.trim():f.endpoint?.value,
     model:f.model.value.trim(),priority:f.priority.value===''?null:Number(f.priority.value),key:f.key.value.trim()};
 }
 
@@ -179,14 +201,54 @@ $('#add-model').addEventListener('click',()=>{
   if(!root.firstChild)root.innerHTML=modelForm();
   root.querySelector('input').focus();
 });
-$('#model-heading').closest('section').addEventListener('submit',event=>{
+async function testSavedModel(id){
+  if(modelTests.get(id)?.testing)return;
+  const checkedAt=state.providerHealth?.[id]?.checkedAt;
+  modelTests.set(id,{testing:true});updateModelIndicators();
+  try{
+    const result=await api('provider-test',{provider:id});
+    modelTests.delete(id);
+    toast(result.message);
+  }catch(error){
+    modelTests.set(id,{error:error.message,checkedAt});
+  }
+  await refresh();updateModelIndicators();
+}
+
+$('#model-heading').closest('section').addEventListener('change',event=>{
+  if(event.target.name==='catalogModel'){
+    if(event.target.value)event.target.form.elements.model.value=event.target.value;
+    return;
+  }
+  if(event.target.name!=='endpoint')return;
+  const form=event.target.form,url=event.target.value,custom=url==='custom';
+  form.querySelector('[data-custom-endpoint]').hidden=!custom;
+  form.elements.baseUrl.disabled=!custom;
+  form.elements.baseUrl.required=custom;
+  if(!custom&&!form.elements.label.value.trim()){
+    form.elements.label.value=providerPresets.get(url)||new URL(url).host;
+  }
+});
+$('#model-heading').closest('section').addEventListener('input',event=>{
+  if(!['endpoint','baseUrl','key'].includes(event.target.name))return;
+  const form=event.target.form;
+  form.querySelector('[data-model-picker]').hidden=true;
+  form.querySelector('datalist').replaceChildren();
+});
+$('#model-heading').closest('section').addEventListener('submit',async event=>{
   event.preventDefault();
-  const form=event.target;
-  action(async()=>{
-    await api('model-entry',modelPayload(form));modelTests.delete(form.dataset.modelId);form.elements.key.value='';
-    if(!form.dataset.modelId)$('#new-model').replaceChildren();
-    else document.activeElement?.blur();
+  const form=event.target,payload=modelPayload(form);
+  if(modelTests.get(payload.id)?.testing)return;
+  let savedId;
+  await action(async()=>{
+    const result=await api('model-entry',payload);
+    savedId=result.id;
+    modelTests.delete(savedId);form.elements.key.value='';
+    if(!payload.id)$('#new-model').replaceChildren();
   });
+  if(savedId&&payload.priority!==0&&(payload.key||state.providers[savedId]?.configured)){
+    await testSavedModel(savedId);
+  }
 });
 $('#model-heading').closest('section').addEventListener('click',async event=>{
   const button=event.target.closest('[data-model-action]');
@@ -199,16 +261,7 @@ $('#model-heading').closest('section').addEventListener('click',async event=>{
     if(payload.key||payload.model!==state.providers[id]?.model||entry&&payload.baseUrl!==entry.baseUrl){
       toast('Save the model changes before testing.');return;
     }
-    const checkedAt=state.providerHealth?.[id]?.checkedAt;
-    modelTests.set(id,{testing:true});updateModelIndicators();
-    try{
-      const result=await api('provider-test',{provider:id});
-      toast(result.message);
-      modelTests.delete(id);
-    }catch(error){
-      modelTests.set(id,{error:error.message,checkedAt});
-    }
-    await refresh();updateModelIndicators();
+    await testSavedModel(id);
     return;
   }
   button.disabled=true;
@@ -217,10 +270,26 @@ $('#model-heading').closest('section').addEventListener('click',async event=>{
       await api('model-entry',{...modelPayload(form),key:'',remove:kind==='remove',clearKey:kind==='clear'});
       modelTests.delete(id);button.blur();await refresh();return;
     }
-    const {models}=await api('provider-models?provider='+encodeURIComponent(id));
-    form.querySelector('datalist').innerHTML=models.map(model=>`<option value="${esc(model)}"></option>`).join('');
-    form.elements.model.focus();toast(`${models.length} model IDs loaded`);
-  }catch(error){toast(error.message);}finally{button.disabled=false;}
+    const {baseUrl,key}=modelPayload(form);
+    const savedUrl=state.config.modelEntries?.[id]?.baseUrl;
+    const isBuiltin=id&&!savedUrl;
+    if(!isBuiltin&&!baseUrl)throw Error('Select a provider or enter a custom API base URL');
+    const useDraft=!id||!isBuiltin&&(key||baseUrl!==savedUrl);
+    if(useDraft&&!key)throw Error('Enter the API key to load models');
+    if(isBuiltin&&key)throw Error('Save the replacement key first, then load models');
+    button.textContent='Loading…';
+    const {models}=useDraft?await api('provider-models',{baseUrl,key}):
+      await api('provider-models?provider='+encodeURIComponent(id));
+    const current=modelPayload(form);
+    if(!form.isConnected||current.baseUrl!==baseUrl||current.key!==key)return;
+    if(!models.length)throw Error('This provider returned no models. Enter a model ID manually.');
+    const options=models.map(model=>`<option value="${esc(model)}">${esc(model)}</option>`).join('');
+    form.querySelector('datalist').innerHTML=options;
+    form.elements.catalogModel.innerHTML='<option value="">Select a model</option>'+options;
+    form.querySelector('[data-model-picker]').hidden=false;
+    form.elements.catalogModel.focus();
+    toast(`${models.length} model IDs loaded`);
+  }catch(error){toast(error.message);}finally{button.disabled=false;if(kind==='catalog')button.textContent='Load models';}
 });
 
 function renderSettings(){
@@ -242,7 +311,7 @@ async function refresh(){if(!connection||busy)return;try{state=await api('state'
 let openedRunHash='';
 function openRunFromHash(){if(!location.hash.startsWith('#run=')||openedRunHash===location.hash)return;let id;try{id=decodeURIComponent(location.hash.slice(5));}catch{return;}const card=[...document.querySelectorAll('#history [data-run-id]')].find(item=>item.dataset.runId===id);if(!card)return;openedRunHash=location.hash;document.querySelector('nav [data-page="history"]')?.click();requestAnimationFrame(()=>card.scrollIntoView({behavior:'smooth',block:'start'}));}
 async function action(fn){if(busy)return;busy=true;try{await fn();document.activeElement?.blur();toast('Saved');}catch(e){toast(e.message);}finally{busy=false;await refresh();}}
-document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{page=b.dataset.page;document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!=='page-'+page);document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));$('#breadcrumb').textContent='WORKSPACE / '+page.toUpperCase();window.scrollTo(0,0);}));
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{page=b.dataset.page;document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!=='page-'+page);document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));$('#breadcrumb').textContent='WORKSPACE / '+page.toUpperCase();window.scrollTo(0,0);if(page==='requests')globalThis.requestLogs?.refresh();}));
 $('#connect-form').addEventListener('submit',async e=>{
   e.preventDefault();
   try{

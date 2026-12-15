@@ -20,7 +20,6 @@ export async function dockerJudge(code,language,tests,limits) {
     const finish=(error,result)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(result);};
     const timer=setTimeout(()=>{child.kill('SIGKILL');remove();finish(null,{accepted:false,feedback:'Time Limit Exceeded'});},limits.timeoutSeconds*1000);
     child.on('error',()=>finish(Error('Docker judge unavailable. Install Docker and pull the runner images.')));
-    child.stdin.on('error',()=>{});
     child.stdout.on('data',d=>{stdout+=d;if(stdout.length>100000){child.kill('SIGKILL');remove();finish(null,{accepted:false,feedback:'Output limit exceeded'});}});
     child.stderr.on('data',d=>{stderr=(stderr+d).slice(-4000);});
     child.on('close',status=>{
@@ -29,6 +28,7 @@ export async function dockerJudge(code,language,tests,limits) {
       if(status!==0){finish(null,{accepted:false,feedback:`Runtime Error: ${stderr.slice(-1200)}`});return;}
       try {finish(null,judgeResults(JSON.parse(stdout.trim()),tests));}catch{finish(null,{accepted:false,feedback:'Invalid output; return values from solve(data), do not print'});}
     });
+    child.stdin.on('error',()=>{});
     child.stdin.end(script);
   });
 }
@@ -54,6 +54,7 @@ export async function dockerSyntaxCheck(code,language,limits) {
     child.on('error',()=>finish(Error('Docker syntax checker unavailable')));
     child.stderr.on('data',d=>{stderr=(stderr+d).slice(-2000);});
     child.on('close',status=>finish(null,status===0?{ok:true,feedback:'Syntax check passed'}:{ok:false,feedback:`Syntax error: ${stderr.trim().slice(-1200)}`}));
+    child.stdin.on('error',()=>{});
     child.stdin.end(script);
   });
 }
@@ -71,6 +72,7 @@ export async function localSyntaxCheck(code,language,limits) {
     child.on('error',()=>finish(Error(`${language==='python'?'Python':'Node.js'} syntax checker unavailable`)));
     child.stderr.on('data',d=>{stderr=(stderr+d).slice(-2000);});
     child.on('close',status=>finish(null,status===0?{ok:true,feedback:'Local syntax check passed'}:{ok:false,feedback:`Syntax error: ${stderr.trim().slice(-1200)}`}));
+    child.stdin.on('error',()=>{});
     child.stdin.end(code);
   });
 }

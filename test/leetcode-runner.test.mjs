@@ -190,6 +190,7 @@ test('a LeetCode preflight 403 backs off and retries the same saved draft',async
   f.runner.start(config,false,2,'Leetcoder071');await f.runner.done;
   assert.equal(f.runs[id].nextRetryAt,`${date}T07:15:00.000Z`);
   assert.equal(f.runs[id].tasks[0].preflightAccessFailures,2);
+  assert.doesNotMatch(f.runs[id].tasks[1].feedback,/Previous attempt:/);
   assert.equal(f.calls.solved,1);
   assert.equal(f.calls.submitted.length,0);
 
@@ -816,4 +817,35 @@ test('retrying the same current question recovers its saved draft without starti
  const first=Object.values(f.runs)[0];assert.equal(first.status,'retrying');assert.equal(first.requestedSlug,'chosen-question');
  f.runner.start(submitConfig,true,1,'Leetcoder071','chosen-question');await f.runner.done;
  const resumed=Object.values(f.runs).find(run=>run.id!==first.id);assert.equal(resumed.status,'completed');assert.equal(resumed.resumedFrom,first.id);assert.equal(f.calls.solved,1);assert.deepEqual(f.calls.submitted,['chosen-question']);
+});
+
+test('restart never uses the previous rejected submission ID to resolve a newer unknown attempt',async()=>{
+ const submitted=[];
+ const {runner,runs}=fixture({result:async id=>{submitted.push(id);return {accepted:false};}},
+   {saved:{id:'saved',status:'running',tasks:[{status:'submitting',submissionId:'older',problem:{titleSlug:'daily'},
+      submissionHistory:[{status:'rejected',submissionId:'older'},{status:'unknown'}]}]}});
+ await runner.recover();
+ assert.deepEqual(submitted,[]);
+ assert.equal(runs.saved.status,'blocked');
+ assert.equal(runs.saved.tasks[0].submissionHistory.at(-1).status,'unknown');
+ assert.equal(runs.saved.tasks[0].submissionId,undefined);
+});
+
+
+test('retry takes the latest saved draft and fallback position regardless of archive key order',async()=>{
+ const daily={titleSlug:'daily',title:'Daily',selection:'QOTD'};
+ const earlier={id:'automatic-history:z',mode:'automatic',date,username:'Leetcoder071',status:'retrying',startedAt:`${date}T04:30:00Z`,
+   tasks:[{problem:daily,status:'retrying',feedback:'Earlier attempt'}]};
+ const latest={...earlier,id:'automatic-history:a',startedAt:`${date}T05:30:00Z`,
+   tasks:[{problem:daily,status:'retrying',resumeModel:'gemini',feedback:'Latest attempt'}]};
+ const seen=[];
+ const f=fixture({
+   discover:async()=>({username:'Leetcoder071',questions:[daily]}),
+   solve:async(_p,feedback,_signal,_avoid,_session,context)=>{
+     seen.push([feedback,context.resumeModel]);return {provider:'gemini',code:'class Solution: pass',approach:'stack'};
+   }
+ },{[latest.id]:latest,[earlier.id]:earlier});
+ f.runner.start({...config,modelRouting:true,dailyQuestionCount:1},false,1,'Leetcoder071');
+ await f.runner.done;
+ assert.deepEqual(seen,[['Previous attempt: Latest attempt','gemini']]);
 });

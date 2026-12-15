@@ -18,7 +18,7 @@
 <button data-page="plan">▦ &nbsp; Two-week plan</button>
 <button data-page="contests">⚑ &nbsp; LeetCode contests</button>
 <button data-page="history">↗ &nbsp; Solution history</button>
-<button data-page="learn">◇ &nbsp; Learning mode</button>
+<button data-page="requests">☷ &nbsp; Request Logs</button>
 <button data-page="weekly">▦ &nbsp; Weekly report</button>
 <button data-page="settings">⚙ &nbsp; Settings & keys</button>
 </nav>
@@ -108,7 +108,7 @@
 </article>
 </div>
 <div class="card" style="margin-top:16px"><h2>Connection health and recovery</h2><p id="installed-version-health" class="muted" aria-live="polite"></p><div id="connection-health" class="stack" aria-live="polite"></div><div class="checks"><button id="health-check" type="button">Check all connections</button><button id="health-reconnect" type="button">Reconnect agent</button></div><p id="wake-recovery" class="muted"></p><p class="muted">Startup, network recovery and LeetCode page loads check missed work. Late-day alerts warn at 60 and 15 minutes remaining. Chrome must be running for browser alerts. Stop/pause remains under your control.</p></div>
-<div class="card" style="margin-top:16px"><h2>Daily work has priority</h2><p id="protected-daily-budget"></p><p class="muted">Manual learning and interviews cannot spend the protected allowance. Estimates cover planned drafts; retries may need a higher budget.</p><small id="provider-recovery"></small></div>
+<div class="card" style="margin-top:16px"><h2>Daily work has priority</h2><p id="protected-daily-budget"></p><p class="muted">Optional sessions respect the protected allowance. Estimates cover planned drafts; retries may need a higher budget.</p><small id="provider-recovery"></small></div>
 <div class="card" style="margin-top:16px"><h2>AI usage and cost</h2><div id="usage-breakdown"></div><p class="muted">USD estimates use your entered model prices. Unknown prices are not treated as free. Failed or unreported calls retain their maximum token reservation. Provider billing is the source of truth.</p></div>
 <div class="card" style="margin-top:16px">
 <strong>Submission accuracy</strong>
@@ -186,11 +186,23 @@
 <div id="history" class="stack">
 </div>
 </section>
-<section class="page" id="page-learn" hidden>
-<div class="page-title"><div><span class="eyebrow">LEARN BEFORE REVEALING</span><h1>Work through the problem.</h1><p>Hints and code reviews use your selected AI provider. They do not submit anything to LeetCode.</p></div></div>
-<div class="card"><button id="learn-load" type="button" class="primary">Load current question</button><p>Open a LeetCode problem in the active tab, use the extension popup’s Learn button, then continue here.</p><h2 id="learn-title">No question loaded</h2><p id="learn-statement"></p>
-<div class="checks"><button type="button" data-learn="hint">Get a hint</button><button type="button" data-learn="approach">Explain the approach</button><button type="button" data-learn="solution">Reveal full solution</button></div>
-<label>Your attempt<textarea id="learn-code" rows="12" spellcheck="false" placeholder="Paste your code for a review"></textarea></label><button type="button" data-learn="review">Review my code</button><button type="button" data-learn="compare">Compare my approach</button><div id="learn-output" aria-live="polite"></div></div>
+<section class="page" id="page-requests" hidden>
+<div class="page-title"><div><h1>Request Logs</h1></div><button id="request-refresh" type="button" class="quiet">Refresh logs</button></div>
+<div class="card">
+  <div class="form-grid">
+    <label>Period<select id="request-period"><option value="today">Today</option><option value="all">All recent events</option></select></label>
+    <label>Activity<select id="request-activity"><option value="">All activity</option><option value="Model test">Model tests</option><option value="Generate draft">Draft generation</option><option value="Run Code">Run Code</option><option value="Submit">Submit</option><option value="Check verdict">Verdict recovery</option><option value="Daily scheduler">Daily scheduler</option><option value="Session check">Session checks</option><option value="Retry">Retries</option><option value="Submission pacing">Submission pacing</option></select></label>
+    <label>Model<select id="request-model"><option value="">All models</option></select></label>
+    <label>Question<input id="request-question" type="search" placeholder="Search questions"></label>
+  </div>
+  <div class="checks"><label><input id="request-errors" type="checkbox"> Errors only</label></div>
+  <p id="request-count" class="muted" role="status"></p>
+  <div class="request-table"><table>
+    <thead><tr><th scope="col">Time</th><th scope="col">Activity</th><th scope="col">Model</th><th scope="col">Result</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Total tokens</th><th scope="col">Duration</th><th scope="col">Cost</th></tr></thead>
+    <tbody id="request-rows"></tbody>
+  </table></div>
+  <button id="request-more" type="button" class="quiet" hidden>Show more</button>
+</div>
 </section>
 <section class="page" id="page-weekly" hidden>
 <div class="page-title"><div><span class="eyebrow">LAST SEVEN LOCAL DAYS</span><h1>Your weekly report.</h1><p>Daily judge results and practice activity for the last seven days.</p></div></div>
@@ -206,7 +218,7 @@
 </div>
 <section class="card" aria-labelledby="model-heading">
 <div class="task-head"><h2 id="model-heading">AI models</h2><button id="add-model" type="button" class="quiet">Add model</button></div>
-<p class="muted">Lower numbers run first. Leave priority blank for fallback or enter 0 to disable an entry.</p>
+<p class="muted">Set a priority to move a model into that position and shift the others automatically. Leave it blank for fallback or enter 0 to disable.</p>
 <div id="new-model"></div>
 <div id="provider-cards" class="stack"></div>
 </section>
@@ -297,5 +309,6 @@
 <script src="advanced.js"></script>
 <script src="practice-plus.js"></script>
 <script src="reliability-ui.js"></script>
+<script src="request-logs.js"></script>
 </body>
 </html>

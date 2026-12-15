@@ -5,7 +5,7 @@ export function retryTime(error,now=Date.now(),failures=0){
 }
 export function bridgeError(response,fallback){
   const error=Error(response?.error||fallback);
-  for(const key of ['retryAt','kind','checkpoint','submissionSent'])if(response?.[key]!==undefined)error[key]=response[key];
+  for(const key of ['retryAt','kind','checkpoint','submissionSent','resumeModel'])if(response?.[key]!==undefined)error[key]=response[key];
   return error;
 }
 export const temporaryFailure=error=>error?.kind==='rate'||error?.kind==='temporary'||/\b429\b|\b5\d\d\b|timed out|timeout|network|fetch failed|failed to fetch|connection failed|temporar/i.test(error?.message||'');

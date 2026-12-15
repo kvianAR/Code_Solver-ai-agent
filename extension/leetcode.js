@@ -12,7 +12,8 @@
     return fetch(url,options);
   }
   function responseError(response,message,extra={}){
-    const error=Object.assign(Error(message),extra);
+    const challenge=response.status===403&&response.headers?.get?.('cf-mitigated')==='challenge';
+    const error=Object.assign(Error(challenge?message+' Open LeetCode in the VM browser and complete its security verification.':message),extra);
     if(response.status===429||['preflight-forbidden','submit-forbidden'].includes(error.kind)){
       const header=response.headers?.get?.('retry-after');
       const seconds=header&&/^\d+(?:\.\d+)?$/.test(header.trim())?Number(header):NaN;
@@ -172,7 +173,7 @@
       const check=await judgeFetch(`/submissions/detail/${submissionId}/check/`,{credentials:'include',headers:{'x-requested-with':'XMLHttpRequest'}});
       if(!check.ok)throw responseError(check,`LeetCode result check failed (${check.status})`);
       const result=await check.json();
-      if(result.state!=='SUCCESS'&&!result.status_msg)continue;
+      if(result.state!=='SUCCESS'||!result.status_msg&&result.status_code==null)continue;
       const accepted=result.status_msg==='Accepted'||result.status_code===10;
       const details=[result.status_msg,result.compile_error,result.runtime_error,result.last_testcase&&`Last testcase: ${result.last_testcase}`,result.expected_output&&`Expected: ${result.expected_output}`,result.code_output&&`Output: ${result.code_output}`].filter(Boolean).join(' ');
       return{accepted,submissionId:String(submissionId),feedback:details||'LeetCode judged the submission'};

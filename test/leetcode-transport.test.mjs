@@ -45,6 +45,14 @@ test('a submit POST 403 is a refusal but a 403 while reading the judge is still 
   if(atSubmit)assert.equal(result.retryAt,'2026-10-28T06:30:00.000Z');
  }
 });
+test('a Run Code security challenge is identified without bypassing the 403',async()=>{
+ const b=bridge(url=>url==='/graphql/'?ok({data:{userStatus:{isSignedIn:true,username:'Student'}}}):
+   {ok:false,status:403,headers:{get:name=>name==='cf-mitigated'?'challenge':null}});
+ const result=await b.send();
+ assert.equal(result.kind,'preflight-forbidden');
+ assert.match(result.error,/complete its security verification/);
+ assert.equal(b.requests.filter(r=>r.url.includes('/interpret_solution/')).length,1);
+});
 test('judge-result 429 resumes its saved run ID instead of posting Run Code twice, even in a fresh tab',async()=>{
  const first=bridge(url=>url==='/graphql/'?ok({data:{userStatus:{isSignedIn:true,username:'Student'}}}):url.includes('/interpret_solution/')?ok({interpret_id:'pending-run'}):limited('90'));
  const response=await first.send();assert.equal(response.kind,'rate');assert.equal(response.checkpoint.runId,'pending-run');assert.equal(response.checkpoint.stage,'examples');
@@ -126,4 +134,17 @@ test('manual current-question solve refuses an already solved question while lea
  assert.equal(refused.ok,false);assert.match(refused.error,/already solved/);
  const learning=await b.send({type:'leetcode-discover',options:{requestedSlug:'two-sum',language:'python'}});
  assert.equal(learning.ok,true);assert.equal(learning.value.questions[0].status,'ac');
+});
+
+test('a pending judge status message is polled until a final result arrives',async()=>{
+ let reads=0;
+ const b=bridge(url=>{
+   if(url==='/graphql/')return ok({data:{userStatus:{isSignedIn:true,username:'Student'}}});
+   assert.match(url,/\/123\/check\/$/);
+   if(++reads===1)return ok({state:'PENDING',status_msg:'Pending'});
+   return ok({state:'SUCCESS',status_msg:'Accepted',status_code:10});
+ });
+ const result=await b.send({type:'leetcode-result',submissionId:'123'});
+ assert.equal(reads,2);
+ assert.equal(result.value.accepted,true);
 });

@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import {localBase} from './local-ai.mjs';
 export const DEFAULT = JSON.parse(fs.readFileSync(new URL('../config.json', import.meta.url)));
+export function modelBaseUrl(value) {
+  if(typeof value!=='string'||value.length>2048)throw Error('Enter an HTTPS API base URL');
+  const url=new URL(value);
+  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.hostname==='localhost'||url.hostname.endsWith('.localhost'))throw Error('Use an HTTPS API base URL without credentials or query parameters');
+  return url.href.replace(/\/+$/,'');
+}
 export function validateConfig(input) {
   const c = structuredClone(input);
   if(!c.models?.coarena&&Array.isArray(c.providerOrder)&&!c.providerOrder.includes('coarena')){
@@ -11,13 +17,13 @@ export function validateConfig(input) {
   c.modelRouting ??= false;
   c.modelEntries ??= {};
   c.modelPriorities ??= {};
+  c.removedBuiltinModels ??= [];
+  if(!Array.isArray(c.removedBuiltinModels)||c.removedBuiltinModels.some(id=>!['groq','gemini','coarena'].includes(id)))throw Error('Invalid removed built-in models');
   if(typeof c.modelRouting!=='boolean')throw Error('Invalid model routing');
   for(const [id,entry] of Object.entries(c.modelEntries)){
     if(!/^model-[a-f0-9]{32}$/.test(id)||!entry||typeof entry.label!=='string'||!entry.label.trim()||entry.label.length>80||
       typeof entry.model!=='string'||!/^[a-zA-Z0-9._:/-]{1,200}$/.test(entry.model))throw Error('Invalid model entry');
-    const url=new URL(entry.baseUrl);
-    if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.hostname==='localhost'||url.hostname.endsWith('.localhost'))throw Error('Use an HTTPS API base URL without credentials or query parameters');
-    entry.baseUrl=url.href.replace(/\/+$/,'');
+    entry.baseUrl=modelBaseUrl(entry.baseUrl);
   }
   for(const [id,rank] of Object.entries(c.modelPriorities)){
     if(!(['groq','gemini','coarena'].includes(id)||Object.hasOwn(c.modelEntries,id))||

@@ -256,13 +256,19 @@ export class LeetCodeRunner {
       run.feedback = 'Browser restarted during this session. Automatic work will resume after the next poll.';
       for (const task of run.tasks || []) {
         let recoveryRetryAt='';
-        if((task.status==='submitting'||retryResults&&['blocked','stopped','waiting','retrying'].includes(task.status)&&task.submissionId)&&this.io.result){
-          if(task.submissionId){
+        if((task.status==='submitting'||retryResults&&['blocked','stopped','waiting','retrying'].includes(task.status)&&task.submissionId&&task.submissionHistory?.at(-1)?.status==='unknown')&&this.io.result){
+          const record=task.submissionHistory?.at(-1);
+          // Older runs could save the ID only on the task. Trust it only
+          // when there is no previous attempt it could belong to.
+          const submissionId=record?.submissionId||
+            ((task.submissionHistory?.length||0)<=1?task.submissionId:null);
+          if(!submissionId)delete task.submissionId;
+          if(submissionId){
             try{
-              const judged=await this.io.result(task.submissionId,run.username);
+              const judged=await this.io.result(submissionId,run.username,task);
+              task.submissionId=submissionId;
               task.status=judged.accepted?'accepted':'failed';task.feedback=judged.feedback||'';
               if(judged.accepted)task.completedAt=this.io.now().toISOString();
-              const record=task.submissionHistory?.at(-1);
               if(record){record.status=judged.accepted?'accepted':'rejected';record.submissionId=task.submissionId;}
               const attempt=task.approachHistory?.find(a=>a.fingerprint===record?.fingerprint);if(attempt)attempt.status=judged.accepted?'accepted':'rejected';
               continue;
@@ -356,8 +362,10 @@ export class LeetCodeRunner {
       if (active.stop) return await this.finishStopped(run);
       if(!manual&&skipped.size>=DAILY_SKIP_LIMIT){run.status='blocked';run.reviewRequired=true;run.reviewReason='daily-skip-limit';run.feedback='Three questions were skipped today. No more replacements are allowed; review is needed.';await this.io.save(run);await this.notifySummary(run);return run;}
       const accountRuns = Object.values(runs).filter(r => !accountUsername || r.username?.toLowerCase() === accountUsername.toLowerCase());
-      const priorTasksFor = slug => accountRuns.filter(r=>r.date===clock.date).flatMap(r=>r.tasks||[])
-        .filter(t=>t.problem?.titleSlug===slug);
+      // Extension storage can return archived run keys in any order.
+      const todayRuns=accountRuns.filter(r=>r.date===clock.date).sort((a,b)=>
+        (a.startedAt||'').localeCompare(b.startedAt||'')||(a.retryNumber||0)-(b.retryNumber||0));
+      const priorTasksFor = slug => todayRuns.flatMap(r=>r.tasks||[]).filter(t=>t.problem?.titleSlug===slug);
       const excludeSlugs = new Set(accountRuns.flatMap(r =>
         (r.tasks || []).filter(t=>!(r.date===clock.date&&['pending','queued'].includes(t.status)&&!t.attempts&&!t.submissionAttempts&&!t.submissionHistory?.length)).map(t => t.problem?.titleSlug)).filter(Boolean));
       const acceptedTodaySlugs = new Set(accountRuns.filter(r=>r.date===clock.date).flatMap(r=>
@@ -392,7 +400,7 @@ export class LeetCodeRunner {
           const prior=problem.selection==='QOTD'&&problem.alreadyAcceptedToday?accountRuns.flatMap(r=>r.date===clock.date?r.tasks||[]:[]).find(t=>t.status==='accepted'&&t.problem?.titleSlug===problem.titleSlug):null;
           const previousTasks=priorTasksFor(problem.titleSlug),previous=previousTasks.at(-1);
           const cached=!(previous?.preparationRepairProviderConfiguration===providerConfiguration(config)&&previous?.preparationProviderConfiguration!==providerConfiguration(config))&&previous?.solution&&previous.verification?.ok&&!previousTasks.some(t=>(t.submittedCodeFingerprints||[]).includes(codeFingerprint(previous.solution.code)))&&['review','retrying','waiting','blocked','interrupted','stopped'].includes(previous.status);
-          run.tasks.push(prior?{...structuredClone(prior),problem,status:'accepted'}:{problem,status:'pending',attempts:0,approachHistory:approachHistory(previousTasks),preparationFailures:Math.max(0,...previousTasks.map(t=>t.preparationFailures||0)),preparationLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.preparationLimit||0)),approachLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.approachLimit||0)),preparationProviderConfiguration:previous?.preparationProviderConfiguration,preparationRepairProviderConfiguration:previous?.preparationRepairProviderConfiguration,preparationRepairOutputLimit:Math.max(0,...previousTasks.map(t=>t.preparationRepairOutputLimit||0)),preflightCheckpoint:cached?previous.preflightCheckpoint:null,preflightAccessFailures:previous?.preflightAccessFailures||0,submitAccessFailures:previous?.submitAccessFailures||0,feedback:previous?.feedback?`Previous attempt: ${previous.feedback}${previous.solution?.code?'\nPrevious draft:\n'+previous.solution.code.slice(0,3000):''}`:'',previousProvider:previous?.provider,cachedDraft:cached?{...previous.solution,provider:previous.provider}:null});
+          run.tasks.push(prior?{...structuredClone(prior),problem,status:'accepted'}:{problem,status:'pending',attempts:0,approachHistory:approachHistory(previousTasks),preparationFailures:Math.max(0,...previousTasks.map(t=>t.preparationFailures||0)),preparationLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.preparationLimit||0)),approachLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.approachLimit||0)),preparationProviderConfiguration:previous?.preparationProviderConfiguration,preparationRepairProviderConfiguration:previous?.preparationRepairProviderConfiguration,preparationRepairOutputLimit:Math.max(0,...previousTasks.map(t=>t.preparationRepairOutputLimit||0)),preflightCheckpoint:cached?previous.preflightCheckpoint:null,preflightAccessFailures:previous?.preflightAccessFailures||0,submitAccessFailures:previous?.submitAccessFailures||0,feedback:previous?.feedback&&previous.status!=='queued'?`Previous attempt: ${previous.feedback}${previous.solution?.code?'\nPrevious draft:\n'+previous.solution.code.slice(0,3000):''}`:'',previousProvider:previous?.provider,resumeModel:previous?.resumeModel,cachedDraft:cached?{...previous.solution,provider:previous.provider}:null});
         }
         if (!fresh.length) return false;
         await this.io.save(run);
@@ -458,14 +466,16 @@ export class LeetCodeRunner {
             const rejectedCode=modelRouting||task.submittedCodeFingerprints.length?task.solution?.code:'';
             const feedback=rejectedCode?`${task.feedback}\nPreviously rejected code (do not repeat):\n${rejectedCode.slice(0,3000)}`:task.feedback;
             solution = cachedDraft||await this.io.solve(task.problem, feedback, active.controller.signal,
-              modelRouting?'':task.attempts>1?task.provider:task.previousProvider||'',run.id,{username:run.username,automatic:!manual,excludedModels:modelRouting?exhaustedModels(task):undefined,preferredModel:modelRouting?task.provider||task.previousProvider:undefined,attemptPlan:{number:failedApproaches(task).length+1,priorApproaches:failedApproaches(task).map(r=>r.approach)}});
+              modelRouting?'':task.attempts>1?task.provider:task.previousProvider||'',run.id,{username:run.username,automatic:!manual,excludedModels:modelRouting?exhaustedModels(task):undefined,preferredModel:modelRouting?task.provider||task.previousProvider:undefined,resumeModel:task.resumeModel,attemptPlan:{number:failedApproaches(task).length+1,priorApproaches:failedApproaches(task).map(r=>r.approach)}});
             if (active.stop) return await this.finishStopped(run);
+            delete task.resumeModel;
             task.provider = solution.provider;
             task.solution = {code: solution.code, explanation: solution.explanation, complexity: solution.complexity,approach:solution.approach||'',testCases:solution.testCases||[]};
           } catch (error) {
             if (active.stop) return await this.finishStopped(run);
             task.feedback = error.message;
             task.status = 'pending';
+            task.resumeModel=error.resumeModel;
             // The server's error kind is authoritative: transport failures can also mention
             // JSON, while invalid model output can contain words such as "network".
             task.retryKind=error.kind==='output'?'solution':['key','quota','request'].includes(error.kind)?'provider':temporaryFailure(error)?'network':/key|quota|budget/i.test(error.message)?'provider':/login|session|csrf|account/i.test(error.message)?'login':/rate|429|temporary|unavailable|network|timed out|timeout|connection/i.test(error.message)?'network':'solution';
@@ -550,7 +560,8 @@ export class LeetCodeRunner {
             run.feedback='The daily window ended before this submission.';
             await this.io.save(run);return run;
           }
-          task.status='submitting';await this.io.save(run);
+          task.status='submitting';
+          delete task.submissionId;
           task.submissionAttempts++;
           task.submittedCodeFingerprints.push(fingerprint);
           submittedCodes.add(fingerprint);
@@ -564,9 +575,10 @@ export class LeetCodeRunner {
             delete task.preflightAccessFailures;
             delete task.submitAccessFailures;
             attempt.status=judged.accepted?'accepted':'rejected';
-            submissionRecord.status=judged.accepted?'accepted':'rejected';submissionRecord.submissionId=judged.submissionId||'';
+            submissionRecord.status=judged.accepted?'accepted':'rejected';submissionRecord.submissionId=judged.submissionId||task.submissionId||'';
             task.feedback=judged.feedback||'';
-            if(judged.accepted){task.status='accepted';task.submissionId=judged.submissionId||'';task.completedAt=this.io.now().toISOString();await this.io.save(run);continue;}
+            task.submissionId=judged.submissionId||task.submissionId||'';
+            if(judged.accepted){task.status='accepted';task.completedAt=this.io.now().toISOString();await this.io.save(run);continue;}
             task.status='pending';await this.io.save(run);
           }catch(error){
             if(active.stop)return await this.finishStopped(run);

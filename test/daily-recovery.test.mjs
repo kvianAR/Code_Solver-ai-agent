@@ -34,3 +34,15 @@ test('connection health never treats a stale heartbeat or cooldown as working',(
   let rows=connectionHealth(saved,now);assert.equal(rows.find(r=>r.id==='server').ok,true);assert.equal(rows.find(r=>r.id==='ai').ok,false);
   rows=connectionHealth({...saved,lastConnected:now-300000},now);assert.equal(rows.find(r=>r.id==='server').ok,false);
 });
+
+test('connection health includes enabled custom entries and excludes disabled providers',()=>{
+ const now=Date.now();
+ const saved={connection:{},lastConnected:now,lastState:{
+   config:{modelRouting:true,modelPriorities:{groq:0},modelEntries:{custom:{label:'Custom model'}}},
+   providers:{groq:{configured:true},custom:{configured:true}}
+ }};
+ const ai=connectionHealth(saved,now).find(check=>check.id==='ai');
+ assert.equal(ai.ok,true);
+ assert.match(ai.message,/Custom model/);
+ assert.doesNotMatch(ai.message,/groq/i);
+});

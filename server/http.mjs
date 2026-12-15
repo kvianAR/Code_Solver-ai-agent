@@ -3,7 +3,7 @@ import {revisionDeck,answerRevision,weeklyReport} from './practice-insights.mjs'
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import {validateConfig} from './config.mjs';
+import {modelBaseUrl,validateConfig} from './config.mjs';
 import {localTime} from './time.mjs';
 import {buildPlan} from './planner.mjs';
 import {publicProblem} from './catalog.mjs';
@@ -20,6 +20,31 @@ import path from 'node:path';
 import {dailyProtection,recordDailyProgress,dailyReadiness} from './daily-readiness.mjs';
 import {providerOrder as generationProviders,providerAvailable,providerModel,cooldown,localModels} from './local-ai.mjs';
 import {recordAssistance,recordAttempt,recordMistakes,editMistake,startInterview,interview,reserveInterviewHint,releaseInterviewHint,finishInterview,saveInterviewDraft,studySummary,interviewPrompt,parseInterviewFeedback} from './study.mjs';
+const requestFailure={
+  rate:'Rate limited',temporary:'Provider unavailable or timed out',key:'API key rejected',
+  quota:'Quota or balance unavailable',request:'Provider rejected the request',
+  output:'Missing, truncated or invalid model output',budget:'Usage budget reached'
+};
+function modelRequestLog(store,config,entry){
+  const {provider,stage,started,sessionId,problem,result,usage,error}=entry;
+  const count=n=>Number.isSafeInteger(n)&&n>=0?n:null;
+  const inputTokens=count(result?.inputTokens),outputTokens=count(result?.outputTokens);
+  const reportedTotal=count(result?.tokens)??(inputTokens!==null&&outputTokens!==null?inputTokens+outputTokens:null);
+  const row={
+    at:new Date().toISOString(),stage,durationMs:Date.now()-started,
+    mode:stage==='Model test'?'Test':String(sessionId||'').startsWith('automatic:')?'Automatic':'Manual',
+    question:typeof problem?.title==='string'?problem.title.slice(0,200):'',
+    label:config.modelEntries?.[provider]?.label||provider,model:providerModel(config,provider),
+    status:error?'Failed':'Passed',
+    reason:error?(requestFailure[error.kind]||'Request failed'):'',
+    httpStatus:Number.isInteger(error?.httpStatus)?error.httpStatus:null,
+    inputTokens,outputTokens,totalTokens:reportedTotal??usage?.tokens??null,
+    estimatedTotal:reportedTotal===null&&usage?.tokens!=null,
+    cost:usage?.estimatedCostUSD??null
+  };
+  store.state.requestLogs=[row,...(store.state.requestLogs||[])].slice(0,600);
+  store.save();
+}
 function authorized(req,token) {const provided=(req.headers.authorization||'').replace(/^Bearer /,'');const a=Buffer.from(provided),b=Buffer.from(token);return a.length===b.length&&crypto.timingSafeEqual(a,b);}
 async function rawBody(req,limit=150000){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw Error('Request too large');chunks.push(chunk);}return Buffer.concat(chunks);}
 async function body(req,limit=150000){const data=(await rawBody(req,limit)).toString('utf8');return data?JSON.parse(data):{};}
@@ -33,15 +58,21 @@ export function createServer(store,platform,agent,options={}) {
       if(!allowPairing(req,options.pairingKey)){send(403,{error:'Local extension pairing required'});return;}
       send(200,{token:store.state.adminToken});return;
     }
-    const assets={'/':'dashboard.html','/app.js':'app.js','/manual-progress.js':'manual-progress.js','/connection.js':'connection.js','/practice-plan.js':'practice-plan.js','/portable-data.js':'portable-data.js','/failure-guide.js':'failure-guide.js','/advanced.js':'advanced.js','/practice-plus.js':'practice-plus.js','/reliability-ui.js':'reliability-ui.js','/practice-metrics.js':'practice-metrics.js','/style.css':'style.css'};
+    const assets={'/':'dashboard.html','/app.js':'app.js','/manual-progress.js':'manual-progress.js','/connection.js':'connection.js','/practice-plan.js':'practice-plan.js','/portable-data.js':'portable-data.js','/failure-guide.js':'failure-guide.js','/advanced.js':'advanced.js','/practice-plus.js':'practice-plus.js','/reliability-ui.js':'reliability-ui.js','/practice-metrics.js':'practice-metrics.js','/request-logs.js':'request-logs.js','/style.css':'style.css'};
     if(req.method==='GET'&&assets[url.pathname]){res.writeHead(200,{'Content-Type':url.pathname.endsWith('.js')?'text/javascript':url.pathname.endsWith('.css')?'text/css':'text/html','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(fs.readFileSync(new URL('../extension/'+assets[url.pathname],import.meta.url)));return;}
     if(!authorized(req,store.state.adminToken)){send(401,{error:'Connection token required'});return;}
     let hintTicket=null;
     try {
       const route=`${req.method} ${url.pathname}`;
-      if(route==='GET /api/state') {
+      if(route==='GET /api/request-logs'){
+        send(200,{rows:store.state.requestLogs||[]});
+      }else if(route==='GET /api/state') {
         agent.chooseProvider(); // Recheck a previous day's quota block before the next scheduled run.
         const state=structuredClone(store.publicState());
+        // The scheduler and solver share the server's provider order. Cooling
+        // providers remain eligible so the solver can return their retry time.
+        state.eligibleProviders=generationProviders(store.state.config).filter(id=>
+          state.providers[id]?.configured&&!state.disabledProviders?.[id]);
         state.jobs=state.jobs.map(j=>({...j,tasks:j.tasks.map(t=>({...t,problem:publicProblem(t.problem)}))}));
         state.today=localTime(new Date(),store.state.config.timezone).date;
         state.serverVersion=SERVER_VERSION;state.apiVersion=1;state.extensionHealth=extensionHealth(store,SERVER_VERSION);state.dailyProtection=dailyProtection(store,state.today);state.dailyReadiness=Object.values(store.state.dailyReadiness).sort((a,b)=>b.checkedAt.localeCompare(a.checkedAt))[0]||null;
@@ -131,16 +162,32 @@ export function createServer(store,platform,agent,options={}) {
         if(input.id&&!builtin&&!existing)throw Error('Model entry was not found');
         if(typeof input.key!=='string'||input.key.length>1000)throw Error('Invalid API key');
         const modelEntries={...old.modelEntries},modelPriorities={...old.modelPriorities},models={...old.models};
+        const removedBuiltinModels=new Set(old.removedBuiltinModels);
         if(!old.modelRouting)old.providerOrder.forEach((provider,index)=>{modelPriorities[provider]=index+1;});
         if(input.remove){
-          if(builtin)throw Error('Disable the built-in entry or clear its key');
-          delete modelEntries[id];delete modelPriorities[id];
+          const wasRanked=modelPriorities[id]>0;
+          if(builtin){removedBuiltinModels.add(id);modelPriorities[id]=0;}
+          else {delete modelEntries[id];delete modelPriorities[id];}
+          if(wasRanked){
+            Object.entries(modelPriorities).filter(([,rank])=>rank>0)
+              .sort((a,b)=>a[1]-b[1])
+              .forEach(([provider],index)=>{modelPriorities[provider]=index+1;});
+          }
         }else{
-          if(builtin)models[id]=input.model;
+          if(builtin){models[id]=input.model;removedBuiltinModels.delete(id);}
           else modelEntries[id]={label:input.label,model:input.model,baseUrl:input.baseUrl};
-          modelPriorities[id]=input.priority??null;
+          const priority=input.priority??null,previous=modelPriorities[id];
+          if(Number.isSafeInteger(priority)&&priority>0&&priority!==previous){
+            const wasRanked=previous>0;
+            for(const [other,rank] of Object.entries(modelPriorities)){
+              if(other===id||!(rank>0))continue;
+              if(rank>=priority&&(!wasRanked||rank<previous))modelPriorities[other]=rank+1;
+              else if(wasRanked&&rank>previous&&rank<=priority)modelPriorities[other]=rank-1;
+            }
+          }
+          modelPriorities[id]=priority;
         }
-        const updated=validateConfig({...old,modelEntries,modelPriorities,models,modelRouting:true});
+        const updated=validateConfig({...old,modelEntries,modelPriorities,models,modelRouting:true,removedBuiltinModels:[...removedBuiltinModels]});
         if(!builtin&&!input.remove&&(!existing||new URL(existing.baseUrl).origin!==new URL(updated.modelEntries[id].baseUrl).origin)&&!input.key.trim())throw Error('Enter an API key for this endpoint');
         store.state.config=updated;
         if(input.remove||input.clearKey||input.key.trim())store.setSecret(id,input.remove||input.clearKey?'':input.key.trim());
@@ -148,6 +195,12 @@ export function createServer(store,platform,agent,options={}) {
           delete store.state.disabledProviders[id];delete store.state.providerHealth[id];delete store.state.providerCooldowns[id];
         }
         store.state.dailyReadiness={};store.save();send(200,{ok:true,id});
+      }else if(route==='POST /api/provider-models'){
+        const {baseUrl,key}=await body(req,8192);
+        if(typeof key!=='string'||!key.trim()||key.length>1000)throw Error('Enter an API key to load models');
+        const base=modelBaseUrl(baseUrl);
+        const config={...store.state.config,requestTimeoutSeconds:20,modelEntries:{preview:{baseUrl:base}}};
+        send(200,{models:await listModels('preview',key.trim(),config)});
       }else if(route==='GET /api/provider-models'){
         const provider=url.searchParams.get('provider');
         if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider))||!store.secret(provider))throw Error('Save a provider key first');
@@ -171,14 +224,32 @@ export function createServer(store,platform,agent,options={}) {
         store.setSecret(provider,key.trim());agent.resumeBlocked();send(200,{ok:true});
       }else if(route==='POST /api/provider-test') {
         const {provider}=await body(req);
-        if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider))||!store.secret(provider))throw Error('Save a key first');
+        if(!(['groq','gemini','coarena'].includes(provider)||Object.hasOwn(store.state.config.modelEntries,provider)))throw Error('Unknown provider');
         // This explicit connection test is a paid API call and is counted against the budget.
         const c=store.state.config,d=localTime(new Date(),c.timezone).date;
-        const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,'Return JSON {\"ok\":true}.',128,{priority:'readiness'});
-        let r;
-        try{r=await complete(provider,store.secret(provider),providerModel(c,provider),'Return JSON {"ok":true}.',{...c,maxOutputTokens:128});}
-        catch(e){store.providerResult(provider,e.kind||'temporary',e.message);throw e;}
-        reservation.settle(r);
+        const key=store.secret(provider),model=providerModel(c,provider);
+        const verifyCurrent=()=>{
+          const current=store.state.config;
+          if(key!==store.secret(provider)||model!==providerModel(current,provider)||
+            c.groqBaseUrl!==current.groqBaseUrl&&provider==='groq'||
+            c.modelEntries[provider]?.baseUrl!==current.modelEntries[provider]?.baseUrl){
+            throw Error('Model settings changed during the test. Test the saved settings again.');
+          }
+        };
+        const prompt='Return JSON {"ok":true}.';
+        // Reasoning tokens count toward the output limit on some providers.
+        const maxOutputTokens=512;
+        const started=Date.now();
+        let r,usage;
+        try{
+          if(!key)throw new ProviderError('Save a key first','key');
+          const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,prompt,maxOutputTokens,{priority:'readiness'});
+          try{r=await complete(provider,key,model,prompt,{...c,maxOutputTokens});}
+          catch(e){verifyCurrent();store.providerResult(provider,e.kind||'temporary',e.message);cooldown(store,provider,e);throw e;}
+          usage=reservation.settle(r);
+          verifyCurrent();
+        }catch(error){modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage,error});throw error;}
+        modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage});
         delete store.state.disabledProviders[provider];delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');agent.resumeBlocked();send(200,{ok:true,message:'Provider connected'});
       }else if(route==='POST /api/run') {
         if(store.state.config.leetcode?.enabled)throw Error('Use the Practice Ex. extension in the signed-in browser to run the live LeetCode session');
@@ -205,19 +276,23 @@ export function createServer(store,platform,agent,options={}) {
         const providers=generationProviders(c,input.avoidProvider).filter(id=>!excluded.has(id));
         const preferred=c.modelRouting?providers.indexOf(input.preferredModel):-1;
         if(preferred>0)providers.unshift(...providers.splice(preferred,1));
+        const resumeAt=c.modelRouting?providers.indexOf(input.resumeModel):-1;
+        if(resumeAt>0)providers.push(...providers.splice(0,resumeAt));
         if(!providers.length)throw new ProviderError('All enabled models reached their attempt limit for this question','output');
         for(const provider of providers) {
           if(!providerAvailable(store,provider))continue;
           if(c.modelRouting&&Date.now()>=deadline){
             const error=new ProviderError('More model entries are queued for the next retry','temporary');
+            error.resumeModel=provider;
             error.retryAt=new Date(Date.now()+60000).toISOString();throw error;
           }
           const prompt=interviewFeedback?interviewPrompt(interviewRow,c.language):learning?learningPrompt(input.problem,c.language,input.stage,input.code||''):leetcodeSolutionPrompt(input.problem,c.language,input.feedback||'',input.attemptPlan||{});
           const date=localTime(new Date(),c.timezone).date;
           let reservation;try{reservation=reserveUsage(store,date,provider,input.sessionId,prompt,c.maxOutputTokens,{priority:!learning&&(input.automatic||String(input.sessionId||'').startsWith('automatic:'))?'daily':'optional'});}catch(error){if(provider!=='local'&&providers.includes('local')&&/cost|prices/i.test(error.message)){lastError=error;continue;}throw error;}
+          const started=Date.now(),log={provider,stage:learning?'Assistance':'Generate draft',started,sessionId:input.sessionId,problem:input.problem};
           try {
-            const result=await agent.complete(provider,store.secret(provider),providerModel(c,provider),prompt,{...c,requestTimeoutSeconds:Math.max(1,Math.min(c.requestTimeoutSeconds,45,Math.ceil((deadline-Date.now())/1000)))});
-            const usage=reservation.settle(result);
+            const result=log.result=await agent.complete(provider,store.secret(provider),providerModel(c,provider),prompt,{...c,requestTimeoutSeconds:Math.max(1,Math.min(c.requestTimeoutSeconds,45,Math.ceil((deadline-Date.now())/1000)))});
+            const usage=log.usage=reservation.settle(result);
             let solution;
             if(learning&&input.stage!=='solution'){let value;try{value=JSON.parse(result.text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{throw new ProviderError('Provider returned invalid learning JSON','output');}if(typeof value.text!=='string'||value.text.length>30000)throw new ProviderError('Provider returned invalid learning guidance','output');let feedback;if(interviewFeedback){try{feedback=parseInterviewFeedback(value);}catch{throw new ProviderError('Provider returned invalid interview rubric','output');}}solution={text:value.text,...(interviewFeedback?{feedback}:{})};}
             else solution=decodeSolution(result.text);
@@ -225,8 +300,10 @@ export function createServer(store,platform,agent,options={}) {
             if(hintTicket){if(hintTicket.row.status!=='active'||Date.now()>=Date.parse(hintTicket.row.deadline))throw Error('Interview ended before the hint was ready');hintTicket.finished=true;}
             if(interviewFeedback){interviewRow.feedback=solution;store.save();}
             recordAssistance(store,date,input.username,input.problem,learning?input.stage:'solution');
+            modelRequestLog(store,c,log);
             delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');send(200,{...solution,provider,language:c.language,usage,...(learning?{stage:input.stage}:{})});return;
           }catch(e) {
+            modelRequestLog(store,c,{...log,error:e});
             lastError=e;if(e.kind==='output')outputError=e;
             if(e.kind)store.providerResult(provider,e.kind,e.message);cooldown(store,provider,e);
             if(['key','quota','request'].includes(e.kind)) {
@@ -239,7 +316,7 @@ export function createServer(store,platform,agent,options={}) {
         }
         if(outputError&&providers.some(p=>providerAvailable(store,p)))throw outputError;
         const nextReady=providers.filter(p=>!store.state.disabledProviders?.[p]).map(p=>Date.parse(store.state.providerCooldowns?.[p]?.until||'')).filter(t=>t>Date.now()).sort((a,b)=>a-b)[0];
-        if(nextReady&&(c.modelRouting||!lastError||['temporary','rate'].includes(lastError.kind))){const error=lastError||new ProviderError('Configured providers are cooling down','temporary');error.retryAt=new Date(nextReady).toISOString();throw error;}
+        if(nextReady&&(c.modelRouting||!lastError||['temporary','rate'].includes(lastError.kind))){const error=new ProviderError('Configured providers are cooling down','temporary');error.retryAt=new Date(nextReady).toISOString();throw error;}
         throw lastError||Error('No provider is ready. Check local model settings, keys and provider cooldowns.');
       }else if(route==='POST /api/leetcode/verify') {
         const input=await body(req),c=store.state.config;
@@ -268,6 +345,6 @@ export function createServer(store,platform,agent,options={}) {
         const {id}=await body(req);if(agent.running.has('contest:'+id))throw Error('Cannot delete a running contest');
         store.state.contests=store.state.contests.filter(c=>c.id!==id);store.save();await buildPlan(store,platform,localTime(new Date(),store.state.config.timezone).date);send(200,{ok:true});
       }else send(404,{error:'Not found'});
-    }catch(e){releaseInterviewHint(store,hintTicket);if(url.pathname==='/api/provider-test')agent.notify('API connection failed',e.message,'error');send(['temporary','rate'].includes(e.kind)?503:400,{error:e.message,...(e.kind?{kind:e.kind}:{}),...(['temporary','rate'].includes(e.kind)?{retryAt:e.retryAt||new Date(Date.now()+Math.max(e.retryAfter||0,store.state.config.providerCooldownSeconds||120)*1000).toISOString()}:{} )});}
+    }catch(e){releaseInterviewHint(store,hintTicket);if(url.pathname==='/api/provider-test')agent.notify('API connection failed',e.message,'error');send(['temporary','rate'].includes(e.kind)?503:400,{error:e.message,...(e.kind?{kind:e.kind}:{}),...(e.resumeModel?{resumeModel:e.resumeModel}:{}),...(['temporary','rate'].includes(e.kind)?{retryAt:e.retryAt||new Date(Date.now()+Math.max(e.retryAfter||0,store.state.config.providerCooldownSeconds||120)*1000).toISOString()}:{} )});}
   });
 }
