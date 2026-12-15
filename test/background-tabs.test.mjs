@@ -1,3 +1,4 @@
+import {DEFAULT_REQUEST_LOG_RETENTION,retainRequestLogs} from '../extension/request-log-retention.js';
 import {retryTime,bridgeError} from '../extension/retry-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,6 +23,7 @@ async function runPoll(due,precheck=false,sessionResponse={ok:true,value:{signed
   const config={autoMode:true,dailyStartTime:due?'00:00':'23:59',timezone:'Asia/Kolkata',
     dailyQuestionCount:2,reviewBeforeSubmit:true,leetcode:{enabled:true}};
   const state={config,notifications:[],jobs:[],today:'2026-10-06'};
+  let stateResponse=async()=>state;
   const chrome={
     storage:{local:{
       async get(keys){if(typeof keys==='string')return {[keys]:saved[keys]};
@@ -45,16 +47,16 @@ async function runPoll(due,precheck=false,sessionResponse={ok:true,value:{signed
     async recover(){}
     start(...args){started.push(args);this.done=Promise.resolve();return {started:true,id:'automatic:2026-10-06:testuser'};}
   }
-  runInNewContext(source,{retryTime,bridgeError,recoverBlockedPreflight,recoverRefusedSubmission,repairQuestionForProviderChange,manualRetryRun,qotdSatisfied,acceptedDailyTasks,dailyQotdDisposition,deadlineNotice,connectionHealth,readinessTarget,chrome,LeetCodeRunner:Runner,activeContest:()=>null,contestRefreshDue:()=>false,
+  runInNewContext(source,{DEFAULT_REQUEST_LOG_RETENTION,retainRequestLogs,retryTime,bridgeError,recoverBlockedPreflight,recoverRefusedSubmission,repairQuestionForProviderChange,manualRetryRun,qotdSatisfied,acceptedDailyTasks,dailyQotdDisposition,deadlineNotice,connectionHealth,readinessTarget,chrome,LeetCodeRunner:Runner,activeContest:()=>null,contestRefreshDue:()=>false,
     localClock:()=>({date:'2026-10-06',time:'12:00'}),dailyRunForAccount:()=>null,
     latestArchivedAutomaticRun:()=>null,automaticRetryDecision:()=>({due}),loginPrecheckDue:()=>precheck,
     archiveRetryableAutomaticRun:()=>false,shouldRetryForLaterSchedule:()=>false,
-    fetch:async url=>{requests.push(url);return {ok:true,json:async()=>state};},Date:TestDate,crypto:{randomUUID:()=>''},
+    fetch:async url=>{requests.push(url);return {ok:true,json:url.endsWith('/state')?stateResponse:async()=>state};},Date:TestDate,crypto:{randomUUID:()=>''},
     setInterval(){},setTimeout,clearTimeout,AbortSignal,URL});
   for(let i=0;i<20&&!saved.lastPollAt;i++)await new Promise(resolve=>setImmediate(resolve));
   for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.ok(saved.lastPollAt,'background poll finished');
-  return {created,removed,tabs,saved,notifications,started,requests,message:message=>new Promise(resolve=>messages[0](message,{id:chrome.runtime.id},resolve))};
+  return {created,removed,tabs,saved,notifications,started,requests,setStateResponse(fn){stateResponse=()=>fn(state);},message:message=>new Promise(resolve=>messages[0](message,{id:chrome.runtime.id},resolve))};
 }
 
 test('idle scheduler does not open LeetCode; a due run closes its temporary tab',async()=>{
@@ -144,4 +146,25 @@ test('scheduled current-question recovery retains its exact slug and submission 
  const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const f=await runPoll(false,false,{ok:true,value:{signedIn:true,username:'TestUser'}},{leetcodeRuns:{pending:{id:'pending-current',date,mode:'manual',username:'TestUser',target:1,requestedSlug:'two-sum',reviewBeforeSubmit:false,status:'retrying',nextRetryAt:new Date(TestDate.now()-60000).toISOString(),tasks:[]}}});
  assert.equal(f.started.length,1);assert.equal(f.started[0][4],'two-sum');assert.equal(f.started[0][0].reviewBeforeSubmit,false);
+});
+
+
+test('an in-flight browser poll cannot re-enable cleanup after auto-clean is turned off',async()=>{
+  const fixture=await runPoll(false);
+  const old={at:new Date(TestDate.now()-2*86400000).toISOString()};
+  fixture.saved.browserRequestLogs=[old];
+  const requested=Promise.withResolvers(),resume=Promise.withResolvers();
+  fixture.setStateResponse(async state=>{
+    requested.resolve();
+    await resume.promise;
+    return {...state,config:{...state.config,requestLogRetention:{enabled:true,days:1}}};
+  });
+  const poll=fixture.message({type:'poll'});
+  try{
+    await requested.promise;
+    await fixture.message({type:'request-log-retention',retention:{enabled:false,days:1}});
+  }finally{resume.resolve();}
+  await poll;
+  assert.deepEqual(fixture.saved.browserRequestLogs,[old]);
+  assert.equal(fixture.saved.requestLogRetention.enabled,false);
 });

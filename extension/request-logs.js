@@ -1,7 +1,14 @@
 (() => {
   const section=$('#page-requests');
   const list=$('#request-rows'),modelFilter=$('#request-model');
-  let rows=[],limit=50,loading=false;
+  const retentionForm=$('#request-retention'),retentionStatus=$('#request-retention-status');
+  let rows=[],limit=50,loading=false,retentionDirty=false,savingRetention=false,retentionRevision=0;
+
+  function showRetention(retention){
+    if(!retention||retentionDirty)return;
+    retentionForm.elements.enabled.checked=retention.enabled;
+    retentionForm.elements.days.value=retention.days;
+  }
   const failure=row=>['Failed','Rejected'].includes(row.status);
   const token=n=>Number.isFinite(n)?n.toLocaleString():'—';
 
@@ -42,13 +49,17 @@
   }
 
   async function refresh(){
-    if(loading||!connection||!state)return;
+    if(loading||savingRetention||!connection||!state)return;
     loading=true;
+    const revision=retentionRevision;
     $('#request-refresh').disabled=true;
     $('#request-count').textContent='Loading requests…';
     try{
-      const [{rows:serverRows},local]=await Promise.all([api('request-logs'),
-        extension?chrome.storage.local.get('browserRequestLogs'):{}]);
+      const {rows:serverRows,retention}=await api('request-logs');
+      if(revision!==retentionRevision)return;
+      showRetention(retention);
+      const local=extension?await chrome.storage.local.get('browserRequestLogs'):{};
+      if(revision!==retentionRevision)return;
       rows=[...serverRows,...(local.browserRequestLogs||[]).map(row=>{
         const id=row.provider,entry=state.config.modelEntries?.[id];
         return {...row,label:row.label||entry?.label||id,model:row.model||entry?.model||state.config.models?.[id]};
@@ -59,9 +70,40 @@
       modelFilter.value=models.includes(selected)?selected:'';
       render();
     }catch(error){$('#request-count').textContent=error.message;}
-    finally{loading=false;$('#request-refresh').disabled=false;}
+    finally{
+      loading=false;
+      $('#request-refresh').disabled=false;
+      if(revision!==retentionRevision)void refresh();
+    }
   }
-  section.addEventListener('input',()=>{limit=50;if(state)render();});
+  retentionForm.addEventListener('input',()=>{
+    retentionDirty=true;
+    retentionStatus.textContent='';
+  });
+  retentionForm.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(savingRetention||!connection)return;
+    const {enabled,days}=retentionForm.elements;
+    const button=retentionForm.querySelector('button');
+    savingRetention=true;retentionRevision++;
+    enabled.disabled=days.disabled=button.disabled=true;
+    try{
+      const {retention}=await api('request-logs/retention',{enabled:enabled.checked,days:days.valueAsNumber});
+      const browserSynced=!extension||
+        (await chrome.runtime.sendMessage({type:'request-log-retention',retention}).catch(()=>null))?.ok;
+      retentionDirty=false;
+      showRetention(retention);
+      retentionStatus.textContent=browserSynced?
+        (retention.enabled?`Saved · keep logs for ${retention.days} ${retention.days===1?'day':'days'}`:'Saved · auto-clean off'):
+        'Saved on server. Browser cleanup will sync during the next connection check.';
+    }catch(error){retentionStatus.textContent=error.message;}
+    finally{
+      savingRetention=false;
+      enabled.disabled=days.disabled=button.disabled=false;
+      await refresh();
+    }
+  });
+  section.addEventListener('input',event=>{if(!retentionForm.contains(event.target)){limit=50;if(state)render();}});
   $('#request-refresh').addEventListener('click',refresh);
   $('#request-more').addEventListener('click',()=>{limit+=50;render();});
   setInterval(()=>{if(page==='requests')refresh();},15000);

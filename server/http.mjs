@@ -3,7 +3,7 @@ import {revisionDeck,answerRevision,weeklyReport} from './practice-insights.mjs'
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import {modelBaseUrl,validateConfig} from './config.mjs';
+import {modelBaseUrl,validateConfig,validateRequestLogRetention} from './config.mjs';
 import {localTime} from './time.mjs';
 import {buildPlan} from './planner.mjs';
 import {publicProblem} from './catalog.mjs';
@@ -11,6 +11,7 @@ import {ProviderError,complete,decodeSolution,leetcodeSolutionPrompt,modelCatalo
 import {diagnostics,SERVER_VERSION} from './diagnostics.mjs';
 import {refreshOfficialContests} from './contest-calendar.mjs';
 import {activeContest} from '../extension/contest-calendar.js';
+import {retainRequestLogs} from '../extension/request-log-retention.js';
 import {allowPairing} from './pairing.mjs';
 import {reserveUsage} from './usage.mjs';
 import {verifyDraft} from './verification.mjs';
@@ -42,7 +43,7 @@ function modelRequestLog(store,config,entry){
     estimatedTotal:reportedTotal===null&&usage?.tokens!=null,
     cost:usage?.requestCostUSD??null,costSource:usage?.costSource??null
   };
-  store.state.requestLogs=[row,...(store.state.requestLogs||[])].slice(0,600);
+  store.state.requestLogs=retainRequestLogs([row,...(store.state.requestLogs||[])],store.state.config.requestLogRetention,600);
   store.save();
 }
 function authorized(req,token) {const provided=(req.headers.authorization||'').replace(/^Bearer /,'');const a=Buffer.from(provided),b=Buffer.from(token);return a.length===b.length&&crypto.timingSafeEqual(a,b);}
@@ -66,7 +67,15 @@ export function createServer(store,platform,agent,options={}) {
     try {
       const route=`${req.method} ${url.pathname}`;
       if(route==='GET /api/request-logs'){
-        send(200,{rows:store.state.requestLogs||[]});
+        store.pruneRequestLogs();
+        send(200,{rows:store.state.requestLogs||[],retention:store.state.config.requestLogRetention});
+      }else if(route==='POST /api/request-logs/retention'){
+        const retention=validateRequestLogRetention(await body(req,2048));
+        const previous=store.state.config;
+        store.state.config={...previous,requestLogRetention:retention};
+        try{if(!store.pruneRequestLogs())store.save();}
+        catch{store.state.config=previous;throw Error('Could not save request log retention. Try again.');}
+        send(200,{retention});
       }else if(route==='GET /api/state') {
         agent.chooseProvider(); // Recheck a previous day's quota block before the next scheduled run.
         const state=structuredClone(store.publicState());

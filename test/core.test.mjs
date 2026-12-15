@@ -655,3 +655,34 @@ test('overlapping model tests for the same entry send only one provider request'
   assert.equal(changed.status,200);
   assert.equal(store.state.config.providerPricing.groq,null);
 });
+
+test('request log retention is configurable, persistent and scoped to request logs',async t=>{
+  const {store,platform,agent}=fixture(t);
+  const server=createServer(store,platform,agent);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const endpoint='http://127.0.0.1:'+server.address().port+'/api/request-logs';
+  const headers={Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'};
+  const get=()=>fetch(endpoint,{headers}).then(r=>r.json());
+  const set=(enabled,days,authenticated=true)=>fetch(endpoint+'/retention',{method:'POST',
+    headers:authenticated?headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled,days})});
+  const row=(id,days)=>({id,at:new Date(Date.now()-days*86400000).toISOString()});
+  const fresh=row('fresh',0),old=row('old',6),expired=row('expired',7);
+  store.state.requestLogs=[fresh,old,expired];
+  store.state.dailyProgress={test:{accepted:4}};
+  assert.deepEqual(await get(),{rows:[fresh,old],retention:{enabled:true,days:7}});
+  assert.equal((await set(false,2,false)).status,401);
+  assert.equal((await set(true,0)).status,400);
+  assert.equal((await set(false,2)).status,200);
+  assert.deepEqual(await get(),{rows:[fresh,old],retention:{enabled:false,days:2}});
+  assert.deepEqual(new Store(store.dir).state.requestLogs,[fresh,old]);
+  const save=store.save;
+  store.save=()=>{throw Error('Disk unavailable');};
+  try{
+    assert.equal((await set(true,2)).status,400);
+    assert.deepEqual(await get(),{rows:[fresh,old],retention:{enabled:false,days:2}});
+  }finally{store.save=save;}
+  assert.equal((await set(true,2)).status,200);
+  assert.deepEqual(await get(),{rows:[fresh],retention:{enabled:true,days:2}});
+  assert.deepEqual(new Store(store.dir).state.dailyProgress,{test:{accepted:4}});
+});

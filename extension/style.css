@@ -39,3 +39,6 @@ aside nav button{padding:9px 12px}
 .request-table .model-status{margin-left:0}
 
 .request-group th{background:var(--bg);color:var(--ink)}
+
+#request-retention{margin-bottom:12px;flex-wrap:wrap}
+#request-retention input[type="number"]{width:5rem}

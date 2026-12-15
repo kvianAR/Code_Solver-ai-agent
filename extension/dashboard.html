@@ -189,6 +189,12 @@
 <section class="page" id="page-requests" hidden>
 <div class="page-title"><div><h1>Request Logs</h1></div><button id="request-refresh" type="button" class="quiet">Refresh logs</button></div>
 <div class="card">
+  <form id="request-retention" class="checks">
+    <label><input type="checkbox" name="enabled" checked> Auto-clean</label>
+    <label>Keep for <input type="number" name="days" min="1" step="1" value="7" required> days</label>
+    <button type="submit">Save</button>
+    <small id="request-retention-status" role="status" class="muted"></small>
+  </form>
   <div class="form-grid">
     <label>Period<select id="request-period"><option value="today">Today</option><option value="all">All recent events</option></select></label>
     <label>Activity<select id="request-activity"><option value="">All activity</option><option value="Model test">Model tests</option><option value="Generate draft">Draft generation</option><option value="Run Code">Run Code</option><option value="Submit">Submit</option><option value="Check verdict">Verdict recovery</option><option value="Daily scheduler">Daily scheduler</option><option value="Session check">Session checks</option><option value="Retry">Retries</option><option value="Submission pacing">Submission pacing</option></select></label>

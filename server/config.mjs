@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import {localBase} from './local-ai.mjs';
+import {DEFAULT_REQUEST_LOG_RETENTION} from '../extension/request-log-retention.js';
 export const DEFAULT = JSON.parse(fs.readFileSync(new URL('../config.json', import.meta.url)));
 export function modelBaseUrl(value) {
   if(typeof value!=='string'||value.length>2048)throw Error('Enter an HTTPS API base URL');
@@ -7,8 +8,14 @@ export function modelBaseUrl(value) {
   if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.hostname==='localhost'||url.hostname.endsWith('.localhost'))throw Error('Use an HTTPS API base URL without credentials or query parameters');
   return url.href.replace(/\/+$/,'');
 }
+export function validateRequestLogRetention(value){
+  const {enabled,days}=value||{};
+  if(typeof enabled!=='boolean'||!Number.isSafeInteger(days)||days<1)throw Error('Enter a whole number of days greater than zero');
+  return {enabled,days};
+}
 export function validateConfig(input) {
   const c = structuredClone(input);
+  c.requestLogRetention=validateRequestLogRetention(c.requestLogRetention??DEFAULT_REQUEST_LOG_RETENTION);
   if(!c.models?.coarena&&Array.isArray(c.providerOrder)&&!c.providerOrder.includes('coarena')){
     c.providerOrder.push('coarena');
   }

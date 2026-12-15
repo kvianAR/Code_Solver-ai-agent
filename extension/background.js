@@ -1,3 +1,4 @@
+import {DEFAULT_REQUEST_LOG_RETENTION,retainRequestLogs} from './request-log-retention.js';
 import {retryTime,bridgeError} from './retry-policy.js';
 import {acceptedDailyTasks,dailyQotdDisposition,deadlineNotice,connectionHealth} from './daily-recovery.js';
 import {LeetCodeRunner, manualRetryRun, recoverBlockedPreflight, recoverRefusedSubmission, repairQotdPreparation, repairQuestionForProviderChange, qotdSatisfied, archiveRetryableAutomaticRun, automaticRetryDecision, dailyRunForAccount, latestArchivedAutomaticRun, localClock, readinessTarget, loginPrecheckDue, shouldRetryForLaterSchedule} from './leetcode-runner.js';
@@ -124,13 +125,24 @@ async function reportHeartbeat(connection,run=null,force=false){
   const signature=JSON.stringify(payload);if(!force&&signature===heartbeatSignature&&Date.now()-heartbeatAt<60000)return;
   await serverApi(connection,'extension/heartbeat',payload,AbortSignal.timeout(5000));heartbeatAt=Date.now();heartbeatSignature=signature;
 }
-let browserLogWrite=Promise.resolve();
-function saveBrowserLog(row){
-  browserLogWrite=browserLogWrite.then(async()=>{
-    const {browserRequestLogs=[]}=await chrome.storage.local.get('browserRequestLogs');
-    await chrome.storage.local.set({browserRequestLogs:[row,...browserRequestLogs].slice(0,400)});
-  }).catch(()=>{});
+let browserLogWrite=Promise.resolve(),retentionUpdate=0;
+function updateBrowserLogs(row,retention){
+  browserLogWrite=browserLogWrite.catch(()=>{}).then(async()=>{
+    const {browserRequestLogs=[],requestLogRetention=DEFAULT_REQUEST_LOG_RETENTION}
+      =await chrome.storage.local.get(['browserRequestLogs','requestLogRetention']);
+    const changes={};
+    if(retention&&(retention.enabled!==requestLogRetention.enabled||retention.days!==requestLogRetention.days)){
+      changes.requestLogRetention=retention;
+    }
+    const rows=row?[row,...browserRequestLogs]:browserRequestLogs;
+    const retained=retainRequestLogs(rows,retention||requestLogRetention,400,Date.now());
+    if(retained!==browserRequestLogs)changes.browserRequestLogs=retained;
+    if(Object.keys(changes).length)await chrome.storage.local.set(changes);
+  });
   return browserLogWrite;
+}
+function saveBrowserLog(row,retention){
+  return updateBrowserLogs(row,retention).catch(()=>{});
 }
 async function logJudgeRequest(stage,request,problem,recoveringProvider){
   const run=runner.currentRun,task=run?.tasks.find(t=>t.problem.titleSlug===problem?.titleSlug);
@@ -287,10 +299,12 @@ async function poll(){
     await agentConnection.autoConnect().catch(error=>chrome.storage.local.set({autoConnectError:error.message}));
   }
   const{connection,seenNotifications=[],lastPollAt=0,leetcodeAccount:cachedAccount='',leetcodeSession:cachedSession,lastAgentLoginCheckAt=0}=await chrome.storage.local.get(['connection','seenNotifications','lastPollAt','leetcodeAccount','leetcodeSession','lastAgentLoginCheckAt']);
-  if(!connection){await checkCachedDeadline({message:'Agent connection is missing. Start Practice Ex. and reconnect.'});await chrome.storage.local.set({dailyDiagnostic:{kind:'connection',message:'Agent connection is missing. Open Settings to connect.',updatedAt:new Date().toISOString()},lastPollAt:Date.now()});return;}
+  if(!connection){void saveBrowserLog();await checkCachedDeadline({message:'Agent connection is missing. Start Practice Ex. and reconnect.'});await chrome.storage.local.set({dailyDiagnostic:{kind:'connection',message:'Agent connection is missing. Open Settings to connect.',updatedAt:new Date().toISOString()},lastPollAt:Date.now()});return;}
   try{
     await reportHeartbeat(connection).catch(()=>{});
+    const retentionAtRequest=retentionUpdate;
     const state=await serverApi(connection,'state'),fresh=state.notifications.filter(n=>!seenNotifications.includes(n.id));
+    if(retentionAtRequest===retentionUpdate)void saveBrowserLog(null,state.config.requestLogRetention);
     for(const n of fresh.slice(0,5).reverse())await notify(n.id,n.title,n.message);
     const {leetcodeCooldown}=await chrome.storage.local.get('leetcodeCooldown');
     if(Date.parse(leetcodeCooldown?.until)>Date.now()){
@@ -429,6 +443,7 @@ async function poll(){
     await chrome.action.setBadgeBackgroundColor({color:errors?'#ef6a65':'#318f79'});
     await chrome.storage.local.set({seenNotifications:state.notifications.map(n=>n.id),lastConnected:Date.now(),lastPollAt:Date.now(),lastState:state,dailyDiagnostic:diagnostic});
   }catch(error){
+    void saveBrowserLog();
     await checkCachedDeadline({message:'Agent is unavailable. Start Practice Ex. and check the connection.'});
     await chrome.action.setBadgeText({text:'OFF'});await chrome.action.setBadgeBackgroundColor({color:'#787a91'});
     await chrome.storage.local.set({dailyDiagnostic:{kind:'connection',message:`Agent unavailable: ${error.message}. Will retry on the next poll.`,updatedAt:new Date().toISOString()},lastPollAt:Date.now()});
@@ -458,6 +473,12 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
     runner.recordSubmission(message.slug,message.submissionId,message.username).then(()=>sendResponse({ok:true})).catch(error=>sendResponse({ok:false,error:error.message}));return true;
   }
   if(sender.id!==chrome.runtime.id || sender.tab && !sender.url?.startsWith(chrome.runtime.getURL('')))return;
+  if(message.type==='request-log-retention'){
+    retentionUpdate++;
+    updateBrowserLogs(null,message.retention).then(()=>sendResponse({ok:true}))
+      .catch(()=>sendResponse({ok:false}));
+    return true;
+  }
   if(message.type==='connect-local-agent'){
     (async()=>{await chrome.storage.local.set({autoConnectDisabled:false});const connection=await agentConnection.autoConnect();return {ok:true,connected:!!connection};})().then(sendResponse).catch(error=>sendResponse({ok:false,error:error.message}));return true;
   }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DEFAULT, validateConfig } from './config.mjs';
+import {retainRequestLogs} from '../extension/request-log-retention.js';
 export class Store {
   constructor(dir) {
     this.dir = dir; fs.mkdirSync(dir,{recursive:true,mode:0o700});
@@ -25,7 +26,16 @@ export class Store {
     this.state.configSourceHash=sourceHash;
     if (process.env.ADMIN_TOKEN) this.state.adminToken=process.env.ADMIN_TOKEN;
     this.state.config=validateConfig(this.state.config);
-    this.save();
+    if(!this.pruneRequestLogs())this.save();
+  }
+  pruneRequestLogs(now){
+    const rows=this.state.requestLogs||[];
+    const retained=retainRequestLogs(rows,this.state.config.requestLogRetention,600,now);
+    if(retained===rows)return false;
+    this.state.requestLogs=retained;
+    try{this.save();}
+    catch(error){this.state.requestLogs=rows;throw error;}
+    return true;
   }
   save() { fs.writeFileSync(this.file+'.tmp',JSON.stringify(this.state,null,2),{mode:0o600}); fs.renameSync(this.file+'.tmp',this.file); }
   encrypt(value) { const iv=crypto.randomBytes(12), c=crypto.createCipheriv('aes-256-gcm',this.key,iv); return Buffer.concat([iv,c.update(value),c.final(),c.getAuthTag()]).toString('base64'); }

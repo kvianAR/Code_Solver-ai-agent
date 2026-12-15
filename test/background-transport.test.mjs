@@ -1,14 +1,15 @@
+import {DEFAULT_REQUEST_LOG_RETENTION,retainRequestLogs} from '../extension/request-log-retention.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {retryTime,bridgeError} from '../extension/retry-policy.js';
-const source=readFileSync(new URL('../extension/background.js',import.meta.url),'utf8').replace(/^import .*?;\n/gm,'').replace('init().catch(()=>{});','')+'\nglobalThis.transport={sendLeetCodeMessage,leetcodeMessage,saveRun};';
+const source=readFileSync(new URL('../extension/background.js',import.meta.url),'utf8').replace(/^import .*?;\n/gm,'').replace('init().catch(()=>{});','')+'\nglobalThis.transport={sendLeetCodeMessage,leetcodeMessage,saveRun,saveBrowserLog};';
 function fixture(sendMessage,tabs=[{id:1,url:'https://leetcode.com/problems/two-sum/',status:'complete'}]){
  const saved={},alarms=[],injections=[];
  const chrome={storage:{local:{get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(key=>[key,saved[key]])),set:async values=>Object.assign(saved,values),remove:async key=>delete saved[key]}},tabs:{get:async()=>({status:'complete'}),query:async()=>tabs,sendMessage,onUpdated:{addListener(){},removeListener(){}}},scripting:{executeScript:async arg=>injections.push(arg)},alarms:{create:async(name,options)=>alarms.push({name,...options}),onAlarm:{addListener(){}}},notifications:{onClicked:{addListener(){}}},runtime:{onInstalled:{addListener(){}},onStartup:{addListener(){}},onMessage:{addListener(){}}}};
  class Runner{async recover(){}}
- const context={chrome,LeetCodeRunner:Runner,retryTime,bridgeError,Date,URL,AbortSignal,setTimeout,clearTimeout,setInterval(){}};
+ const context={DEFAULT_REQUEST_LOG_RETENTION,retainRequestLogs,chrome,LeetCodeRunner:Runner,retryTime,bridgeError,Date,URL,AbortSignal,setTimeout,clearTimeout,setInterval(){}};
  runInNewContext(source,context);return {...context.transport,saved,alarms,injections};
 }
 test('a closed message port never replays a possibly sent judged submission',async()=>{
@@ -40,4 +41,18 @@ test('a lost submit response never retries the write on a second tab',async()=>{
  const f=fixture(async id=>{sends.push(id);throw Error('The message port closed before a response was received');},tabs);
  await assert.rejects(f.leetcodeMessage({type:'leetcode-submit'}),/message port closed/);
  assert.deepEqual(sends,[1]);
+});
+
+test('browser request logs expire at the selected age and pause when auto-clean is off',async()=>{
+ const f=fixture(async()=>({ok:true}));
+ const now=Date.now();
+ const makeRow=days=>({at:new Date(now-days*86400000).toISOString(),days});
+ f.saved.browserRequestLogs=[makeRow(0),makeRow(2),makeRow(9)];
+ await f.saveBrowserLog(null,{enabled:false,days:1});
+ assert.deepEqual(f.saved.browserRequestLogs.map(row=>row.days),[0,2,9]);
+ await f.saveBrowserLog(null,{enabled:true,days:3});
+ assert.deepEqual(f.saved.browserRequestLogs.map(row=>row.days),[0,2]);
+ await f.saveBrowserLog(null,{enabled:true,days:1});
+ assert.deepEqual(f.saved.browserRequestLogs.map(row=>row.days),[0]);
+ assert.equal(f.saved.requestLogRetention.days,1);
 });

@@ -56,5 +56,9 @@ function wakeBrowserForLeetCode(){
   execFile('/usr/bin/open',['-gja',browser],error=>{if(error)console.error(`Could not wake ${browser} for the daily LeetCode session:`,error.message);});
 }
 const timer=setInterval(()=>{agent.tick();wakeBrowserForLeetCode();},15000);agent.tick();wakeBrowserForLeetCode();
-function shutdown(){clearInterval(timer);server.close();if(fs.existsSync(lock))fs.unlinkSync(lock);process.exit(0);}
+const retentionTimer=setInterval(()=>{
+  try{store.pruneRequestLogs();}
+  catch(error){console.error('Request log cleanup could not be saved:',error.message);}
+},60*60*1000);
+function shutdown(){clearInterval(timer);clearInterval(retentionTimer);server.close();if(fs.existsSync(lock))fs.unlinkSync(lock);process.exit(0);}
 process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
