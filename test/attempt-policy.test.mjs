@@ -154,3 +154,14 @@ test('provider preparation repair cannot reopen unknown results or an exhausted 
   assert.equal(repairQuestionForProviderChange(run,upgraded),false);
  }
 });
+
+test('a retired session budget can resume today without skipping manual stop or submission pacing',async()=>{
+  const {automaticRetryDecision}=await import('../extension/leetcode-runner.js');
+  const settings={autoMode:true,leetcode:{enabled:true},timezone:'Asia/Kolkata',dailyStartTime:'10:00',dailyQuestionCount:4};
+  const now=new Date('2026-12-17T13:00:00Z'),run={status:'blocked',nextRetryAt:'2026-12-17T14:30:00Z',
+    tasks:[{status:'blocked',feedback:'Session budget reached: 32 API calls used'}]};
+  assert.equal(automaticRetryDecision(run,settings,now).due,true);
+  assert.equal(automaticRetryDecision({...run,status:'stopped'},settings,now).due,false);
+  assert.equal(automaticRetryDecision({...run,nextSubmissionAt:run.nextRetryAt},settings,now).due,false);
+  assert.equal(automaticRetryDecision({...run,reviewRequired:true},settings,now).due,false);
+});

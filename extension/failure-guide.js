@@ -3,7 +3,7 @@
     const rules=[
       ['daily-priority',/reserved for.*daily/i,'Optional practice is waiting for the daily allotment.','Finish daily work first or raise the daily budget.'],
       ['quota',/quota|balance|billing/i,'Provider quota is exhausted.','Check provider billing or select the backup provider.'],
-      ['budget',/budget|cost limit/i,'An AI spending limit was reached.','Check daily and session limits in Settings.'],
+      ['budget',/budget|cost limit/i,'An AI spending limit was reached.','Check the daily token budget in Settings.'],
       ['connection',/connection token|token did not match|401/i,'The server connection needs attention.','Use Connect automatically to refresh local pairing.'],
       ['provider',/API key|model|provider rejected/i,'The AI provider rejected the request.','Check the saved key, endpoint and model, then test the provider.'],
       ['login',/login|sign in|session|csrf|account changed/i,'The LeetCode session needs attention.','Sign in to the original account in this browser profile.'],

@@ -7,7 +7,7 @@ import {modelBaseUrl,validateConfig,validateRequestLogRetention} from './config.
 import {localTime} from './time.mjs';
 import {buildPlan} from './planner.mjs';
 import {publicProblem} from './catalog.mjs';
-import {ProviderError,complete,decodeSolution,leetcodeSolutionPrompt,modelCatalog,learningPrompt} from './providers.mjs';
+import {ProviderError,complete,decodeSolution,leetcodeSolutionPrompt,modelCatalog,learningPrompt,providerOutputLimit} from './providers.mjs';
 import {diagnostics,SERVER_VERSION} from './diagnostics.mjs';
 import {refreshOfficialContests} from './contest-calendar.mjs';
 import {activeContest} from '../extension/contest-calendar.js';
@@ -111,7 +111,7 @@ export function createServer(store,platform,agent,options={}) {
         const c=store.state.config,date=localTime(new Date(),c.timezone).date;
         if(!c.localAI.enabled||!c.localAI.model)throw Error('Save and enable an installed local model first');
         const prompt=c.language==='python'?'Return only JSON with code: def solve(data): return data, explanation: identity, complexity: O(1)':'Return only JSON with code: function solve(data) { return data; }, explanation: identity, complexity: O(1)';
-        const reservation=reserveUsage(store,date,'local','local-test',prompt,256,{priority:'readiness'});
+        const reservation=reserveUsage(store,date,'local','local-test',prompt,256);
         let generated=false;
         try{
           const result=await agent.complete('local',store.secret('local'),c.localAI.model,prompt,{...c,maxOutputTokens:256});generated=true;reservation.settle(result);
@@ -280,9 +280,9 @@ export function createServer(store,platform,agent,options={}) {
           let r,usage;
           try{
             if(!key)throw new ProviderError('Save a key first','key');
-            const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,prompt,maxOutputTokens,{priority:'readiness'});
+            const reservation=reserveUsage(store,d,provider,'provider-test:'+provider,prompt,maxOutputTokens);
             try{r=await complete(provider,key,model,prompt,{...c,maxOutputTokens});}
-            catch(e){if(e.usage){r=e.usage;usage=reservation.settle(r);}verifyCurrent();store.providerResult(provider,e.kind||'temporary',e.message);cooldown(store,provider,e);throw e;}
+            catch(e){if(e.usage){r=e.usage;usage=reservation.settle(r);}else reservation.settle({},{incomplete:true});verifyCurrent();store.providerResult(provider,e.kind||'temporary',e.message);cooldown(store,provider,e);throw e;}
             usage=reservation.settle(r);
             verifyCurrent();
           }catch(error){modelRequestLog(store,c,{provider,stage:'Model test',started,result:r,usage,error});throw error;}
@@ -326,10 +326,12 @@ export function createServer(store,platform,agent,options={}) {
           }
           const prompt=interviewFeedback?interviewPrompt(interviewRow,c.language):learning?learningPrompt(input.problem,c.language,input.stage,input.code||''):leetcodeSolutionPrompt(input.problem,c.language,input.feedback||'',input.attemptPlan||{});
           const date=localTime(new Date(),c.timezone).date;
-          let reservation;try{reservation=reserveUsage(store,date,provider,input.sessionId,prompt,c.maxOutputTokens,{priority:!learning&&(input.automatic||String(input.sessionId||'').startsWith('automatic:'))?'daily':'optional'});}catch(error){if(provider!=='local'&&providers.includes('local')&&/cost|prices/i.test(error.message)){lastError=error;continue;}throw error;}
+          const model=providerModel(c,provider);
+          const modelLimit=await providerOutputLimit(c,provider,model);
+          const reservation=reserveUsage(store,date,provider,input.sessionId,prompt,undefined,{modelLimit});
           const started=Date.now(),log={provider,stage:learning?'Assistance':'Generate draft',started,sessionId:input.sessionId,problem:input.problem};
           try {
-            const result=log.result=await agent.complete(provider,store.secret(provider),providerModel(c,provider),prompt,{...c,requestTimeoutSeconds:Math.max(1,Math.min(c.requestTimeoutSeconds,45,Math.ceil((deadline-Date.now())/1000)))});
+            const result=log.result=await agent.complete(provider,store.secret(provider),model,prompt,{...c,maxOutputTokens:reservation.maxOutputTokens,requestTimeoutSeconds:Math.max(1,Math.min(c.requestTimeoutSeconds,Math.ceil((deadline-Date.now())/1000)))});
             const usage=log.usage=reservation.settle(result);
             let solution;
             if(learning&&input.stage!=='solution'){let value;try{value=JSON.parse(result.text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{throw new ProviderError('Provider returned invalid learning JSON','output');}if(typeof value.text!=='string'||value.text.length>30000)throw new ProviderError('Provider returned invalid learning guidance','output');let feedback;if(interviewFeedback){try{feedback=parseInterviewFeedback(value);}catch{throw new ProviderError('Provider returned invalid interview rubric','output');}}solution={text:value.text,...(interviewFeedback?{feedback}:{})};}
@@ -341,7 +343,10 @@ export function createServer(store,platform,agent,options={}) {
             modelRequestLog(store,c,log);
             delete store.state.providerCooldowns[provider];store.providerResult(provider,'working');send(200,{...solution,provider,language:c.language,usage,...(learning?{stage:input.stage}:{})});return;
           }catch(e) {
-            if(!log.result&&e.usage){log.result=e.usage;log.usage=reservation.settle(e.usage);}
+            if(!log.result){
+              const settled=reservation.settle(e.usage||{},{incomplete:true});
+              if(e.usage){log.result=e.usage;log.usage=settled;}
+            }
             modelRequestLog(store,c,{...log,error:e});
             lastError=e;if(e.kind==='output')outputError=e;
             if(e.kind)store.providerResult(provider,e.kind,e.message);cooldown(store,provider,e);

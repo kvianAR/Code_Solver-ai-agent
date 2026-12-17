@@ -51,16 +51,14 @@ export function validateConfig(input) {
   if(!['beginner','intermediate','advanced'].includes(c.submissionSkillLevel))throw Error('Invalid practice skill level');
   c.groqBaseUrl ??= 'https://api.groq.com/openai/v1';
   c.additionalChecks ??= true;c.adaptivePractice ??= true;
-  c.sessionTokenBudget ??= 300000;c.maxSessionCalls ??= 32;c.dailyCostBudgetUSD ??= 0;
+  for(const key of ['sessionTokenBudget','maxSessionCalls','dailyCostBudgetUSD','dailyReservePerQuestion','maxOutputTokens'])delete c[key];
   c.providerPricing ??= {groq:null,gemini:null};
-  c.dailyReservePerQuestion??=6000;c.providerCooldownSeconds??=120;
+  c.providerCooldownSeconds??=120;
   c.localAI={enabled:false,backend:'ollama',baseUrl:'http://127.0.0.1:11434',model:'',cloudFallback:true,preference:'local-first',...c.localAI};
-  if(!Number.isInteger(c.dailyReservePerQuestion)||c.dailyReservePerQuestion<1000||c.dailyReservePerQuestion>100000||!Number.isInteger(c.providerCooldownSeconds)||c.providerCooldownSeconds<30||c.providerCooldownSeconds>1800)throw Error('Invalid daily reserve or provider cooldown');
+  if(!Number.isInteger(c.providerCooldownSeconds)||c.providerCooldownSeconds<30||c.providerCooldownSeconds>1800)throw Error('Invalid provider cooldown');
   if(typeof c.localAI.enabled!=='boolean'||typeof c.localAI.cloudFallback!=='boolean'||!['ollama','lmstudio'].includes(c.localAI.backend)||!['local-first','cloud-first'].includes(c.localAI.preference)||typeof c.localAI.model!=='string'||c.localAI.model.length>160)throw Error('Invalid local AI settings');
   localBase(c);
   if(typeof c.additionalChecks!=='boolean'||typeof c.adaptivePractice!=='boolean')throw Error('Invalid practice controls');
-  if(!Number.isInteger(c.sessionTokenBudget)||c.sessionTokenBudget<1000||c.sessionTokenBudget>1000000||!Number.isInteger(c.maxSessionCalls)||c.maxSessionCalls<1||c.maxSessionCalls>1000)throw Error('Invalid session budget');
-  if(!Number.isFinite(c.dailyCostBudgetUSD)||c.dailyCostBudgetUSD<0||c.dailyCostBudgetUSD>10000)throw Error('Invalid cost budget');
   for(const p of ['groq','gemini','coarena'])if(c.providerPricing[p]!==null&&c.providerPricing[p]!==undefined){const rate=c.providerPricing[p];if(!rate||!['inputPerMillion','outputPerMillion'].every(k=>Number.isFinite(rate[k])&&rate[k]>=0&&rate[k]<=10000))throw Error('Enter valid input and output prices');}
   if(typeof c.reviewBeforeSubmit!=='boolean')throw Error('Invalid review setting');
   if(!Number.isInteger(c.automaticRetryMinutes)||c.automaticRetryMinutes<15||c.automaticRetryMinutes>240)throw Error('Retry interval must be 15–240 minutes');
@@ -68,7 +66,7 @@ export function validateConfig(input) {
   if(base.username||base.password||base.search||base.hash||!(base.protocol==='https:'||base.protocol==='http:'&&['127.0.0.1','localhost'].includes(base.hostname)))throw Error('Use HTTPS or a local HTTP proxy for Groq');
   new Intl.DateTimeFormat('en', { timeZone: c.timezone });
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.dailyStartTime)) throw Error('Time must be HH:MM');
-  for (const [key, min, max] of [['dailyQuestionCount',1,10],['planLengthDays',1,28],['maxAttempts',1,8],['retryBaseSeconds',1,60],['maxRetrySeconds',1,600],['dailyTokenBudget',1000,1000000],['maxOutputTokens',128,16384],['requestTimeoutSeconds',5,180],['autoContestDurationMinutes',5,360],['autoContestQuestionCount',1,10]]) {
+  for (const [key, min, max] of [['dailyQuestionCount',1,10],['planLengthDays',1,28],['maxAttempts',1,8],['retryBaseSeconds',1,60],['maxRetrySeconds',1,600],['dailyTokenBudget',1000,1000000],['requestTimeoutSeconds',5,180],['autoContestDurationMinutes',5,360],['autoContestQuestionCount',1,10]]) {
     if (!Number.isInteger(c[key]) || c[key] < min || c[key] > max) throw Error(`Invalid ${key}`);
   }
   if (!['python','javascript'].includes(c.language)) throw Error('Language must be python or javascript');

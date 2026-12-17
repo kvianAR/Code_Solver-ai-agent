@@ -3,7 +3,7 @@ import {reserveUsage} from './usage.mjs';
 import crypto from 'node:crypto';
 import {localTime,monday} from './time.mjs';
 import {buildPlan,selectDaily} from './planner.mjs';
-import {complete,decodeSolution,solutionPrompt} from './providers.mjs';
+import {complete,decodeSolution,solutionPrompt,providerOutputLimit} from './providers.mjs';
 export class Agent {
   constructor(store,platform,options={}) {
     this.store=store;this.platform=platform;this.complete=options.complete||complete;
@@ -99,11 +99,12 @@ export class Agent {
       if(!provider){task.status='blocked';task.feedback='No working provider. Check keys, local model settings or cooldowns.';return 'blocked';}
       const prompt=solutionPrompt(task.problem,c.language,task.feedback,c.ownedSolutionStyle);
       const date=localTime(this.now(),c.timezone).date;
-      let reservation;try{reservation=reserveUsage(this.store,date,provider,job.id,prompt,c.maxOutputTokens,{priority:job.type==='daily'?'daily':'optional'});}catch(error){task.status='blocked';task.feedback=error.message;return 'blocked';}
+      const model=providerModel(c,provider),modelLimit=await providerOutputLimit(c,provider,model);
+      let reservation;try{reservation=reserveUsage(this.store,date,provider,job.id,prompt,undefined,{modelLimit});}catch(error){task.status='blocked';task.feedback=error.message;return 'blocked';}
       task.attempts++;task.status='solving';task.provider=provider;this.store.save();
       let waitSeconds=Math.min(c.maxRetrySeconds,c.retryBaseSeconds*2**(task.attempts-1));
       try {
-        const result=await this.complete(provider,this.store.secret(provider),providerModel(c,provider),prompt,c);
+        const result=await this.complete(provider,this.store.secret(provider),model,prompt,{...c,maxOutputTokens:reservation.maxOutputTokens});
         this.store.state.providerActivity={provider,fallbackFrom:provider!==providerOrder(c)[0]?providerOrder(c)[0]:null,at:this.now().toISOString()};
         delete this.store.state.providerCooldowns?.[provider];this.store.providerResult(provider,'working');
         reservation.settle(result);
@@ -115,6 +116,7 @@ export class Agent {
         task.feedback=String(judged.feedback||'').slice(0,2000);
         if(judged.accepted===true){task.status='accepted';task.submissionId=judged.submissionId||'';task.completedAt=this.now().toISOString();this.store.save();return 'accepted';}
       }catch(e) {
+        reservation.settle(e.usage||{},{incomplete:true});
         task.feedback=e.message;
         if(e.kind)this.store.providerResult(provider,e.kind,e.message);
         if(['temporary','rate'].includes(e.kind)){cooldown(this.store,provider,e,this.now().getTime());if(!this.chooseProvider()){task.status='blocked';return 'blocked';}waitSeconds=0;}

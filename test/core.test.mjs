@@ -113,7 +113,7 @@ test('invalid key without backup pauses instead of pretending to pass',async t=>
   assert.equal(j.status,'blocked');assert.equal(j.tasks[0].attempts,1);
 });
 test('budget blocks API calls and is durable',async t=>{
-  let calls=0;const {store,agent}=fixture(t,{complete:async()=>{calls++;throw Error();}});store.setSecret('groq','test');store.state.config.dailyTokenBudget=1000;
+  let calls=0;const {store,agent}=fixture(t,{complete:async()=>{calls++;throw Error();}});store.setSecret('groq','test');store.state.config.dailyTokenBudget=1000;store.state.usage[localTime(agent.now(),store.state.config.timezone).date]={tokens:1000,calls:0};
   const j=agent.createJob('test:budget','contest',[catalog[0]]);await agent.runJob(j);assert.equal(calls,0);assert.equal(j.status,'blocked');
 });
 test('unavailable Docker judge blocks before spending API tokens',async t=>{
@@ -247,7 +247,8 @@ test('setup diagnostics stay authenticated and do not make provider calls',async
 
 test('saved models on one endpoint follow priority with encrypted credentials and skip unavailable entries',async t=>{
   const calls=[];
-  const {store,platform,agent}=fixture(t,{complete:async(_id,key,model)=>{
+  const {store,platform,agent}=fixture(t,{complete:async(_id,key,model,_,config)=>{
+    assert.equal(config.maxOutputTokens,model==='first'?12000:16000);
     calls.push(model);
     if(model==='first')throw Object.assign(Error('Model unavailable'),{kind:'temporary'});
     assert.equal(key,'second-secret');
@@ -259,8 +260,14 @@ test('saved models on one endpoint follow priority with encrypted credentials an
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const base='http://127.0.0.1:'+server.address().port+'/api/';
   const headers={Authorization:'Bearer '+store.state.adminToken,'Content-Type':'application/json'};
-  const post=(route,data)=>fetch(base+route,{method:'POST',headers,body:JSON.stringify(data)});
+  const request=globalThis.fetch;
+  const post=(route,data)=>request(base+route,{method:'POST',headers,body:JSON.stringify(data)});
   const url='https://openrouter.ai/api/v1';
+  t.mock.method(globalThis,'fetch',async(input,options)=>{
+    if(input!==url+'/models')return request(input,options);
+    return Response.json({data:[{id:'first',top_provider:{max_completion_tokens:12000}},
+      {id:'fallback',top_provider:{max_completion_tokens:16000}}]});
+  });
   const entry=(model,priority,key)=>({label:model,baseUrl:url,model,priority,key});
   assert.equal((await post('model-entry',entry('fallback',null,'second-secret'))).status,200);
   const first=await (await post('model-entry',entry('first',1,'first-secret'))).json();

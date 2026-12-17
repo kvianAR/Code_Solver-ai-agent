@@ -56,3 +56,13 @@ test('browser request logs expire at the selected age and pause when auto-clean 
  assert.deepEqual(f.saved.browserRequestLogs.map(row=>row.days),[0]);
  assert.equal(f.saved.requestLogRetention.days,1);
 });
+
+test('a closed session-check channel is retried once when the tab survives',async()=>{
+ let sends=0;
+ const f=fixture(async()=>{
+   if(++sends===1)throw Error('The message channel closed before a response was received.');
+   return {ok:true,value:{signedIn:true}};
+ });
+ assert.equal((await f.leetcodeMessage({type:'leetcode-session'})).value.signedIn,true);
+ assert.equal(sends,2);
+});

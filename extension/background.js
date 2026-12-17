@@ -62,9 +62,14 @@ async function sendLeetCodeMessage(tab,message,isStopped){
   if(tab.discarded)await chrome.tabs.reload(tab.id);
   await waitForTab(tab.id);if(isStopped())throw Error('Session stopped');
   try{return await chrome.tabs.sendMessage(tab.id,message);}catch(error){
-    if(!/receiving end does not exist|could not establish connection/i.test(error.message))throw error;
-    await chrome.scripting.executeScript({target:{tabId:tab.id},files:['leetcode.js']});
-    if(isStopped())throw Error('Session stopped');return chrome.tabs.sendMessage(tab.id,message);
+    if(/receiving end does not exist|could not establish connection/i.test(error.message)){
+      await chrome.scripting.executeScript({target:{tabId:tab.id},files:['leetcode.js']});
+    }else if(message.type==='leetcode-session'&&/message (?:port|channel) closed/i.test(error.message)){
+      // Chromium may replace the document while the read-only session check is pending.
+      await waitForTab(tab.id);
+    }else throw error;
+    if(isStopped())throw Error('Session stopped');
+    return chrome.tabs.sendMessage(tab.id,message);
   }
 }
 async function leetcodeMessage(message,isStopped=()=>false,allowCreate=false){
@@ -120,7 +125,7 @@ async function reportHeartbeat(connection,run=null,force=false){
   run||=runner.currentRun||dailyRunForAccount(saved.leetcodeRuns||{},date,saved.leetcodeAccount)||null;
   const task=run?.tasks?.find(t=>t.problem?.titleSlug===run.currentQuestion)||run?.tasks?.find(t=>['blocked','retrying','waiting','failed'].includes(t.status));
   const message=task?.feedback||run?.feedback||saved.dailyDiagnostic?.message||'';
-  const reason=run?.reviewReason==='daily-skip-limit'?'skip-limit':/invalid.*JSON|missing.*code|oversized|truncated|structured/i.test(message)?'output':/quota|provider|API key/i.test(message)?'provider':/429|rate limit/i.test(message)?'rate':/login|sign in|session|csrf|account changed/i.test(message)?'login':/budget|cost/i.test(message)?'budget':/contest.*live/i.test(message)?'contest':/uncertain.*submission|unknown.*result/i.test(message)?'submission':/network|connection|fetch/i.test(message)?'connection':/syntax|wrong answer|testcase|Run Code failed/i.test(message)?'solution':'none';
+  const reason=run?.reviewReason==='daily-skip-limit'?'skip-limit':/invalid.*JSON|missing.*code|oversized|truncated|structured/i.test(message)?'output':/quota|provider|API key/i.test(message)?'provider':/429|rate limit/i.test(message)?'rate':/budget|cost/i.test(message)?'budget':/login|sign in|session|csrf|account changed/i.test(message)?'login':/contest.*live/i.test(message)?'contest':/uncertain.*submission|unknown.*result/i.test(message)?'submission':/network|connection|fetch/i.test(message)?'connection':/syntax|wrong answer|testcase|Run Code failed/i.test(message)?'solution':'none';
   const payload={instanceId,version:chrome.runtime.getManifest?.().version||'0.0.0',status:run?.status||'idle',stage:task?.status||'idle',accepted:run?.tasks?.filter(t=>t.status==='accepted').length||0,target:run?.target||saved.lastState?.config?.dailyQuestionCount||0,reason,retryAt:run?.nextRetryAt||saved.dailyDiagnostic?.nextRetryAt||''};
   const signature=JSON.stringify(payload);if(!force&&signature===heartbeatSignature&&Date.now()-heartbeatAt<60000)return;
   await serverApi(connection,'extension/heartbeat',payload,AbortSignal.timeout(5000));heartbeatAt=Date.now();heartbeatSignature=signature;
@@ -395,7 +400,7 @@ async function poll(){
         id!=='local'&&state.config.modelPriorities?.[id]!==0&&provider.configured&&!state.disabledProviders?.[id]&&
         !(Date.parse(state.providerCooldowns?.[id]?.until)>Date.now())):
         state.providers?.coarena?.configured&&!state.disabledProviders?.coarena&&!(Date.parse(state.providerCooldowns?.coarena?.until)>Date.now());
-      if(live&&!runner.active&&repairedProvider&&repairQuestionForProviderChange(live,state.config)){
+      if(live&&!runner.active&&repairedProvider&&(repairQotdPreparation(live,state.config)||repairQuestionForProviderChange(live,state.config))){
         delete live.reviewRequired;delete live.reviewReason;
         live.status='retrying';live.nextRetryAt=new Date().toISOString();
         await chrome.storage.local.set({leetcodeRuns});

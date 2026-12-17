@@ -19,7 +19,6 @@
 <button data-page="contests">⚑ &nbsp; LeetCode contests</button>
 <button data-page="history">↗ &nbsp; Solution history</button>
 <button data-page="requests">☷ &nbsp; Request Logs</button>
-<button data-page="weekly">▦ &nbsp; Weekly report</button>
 <button data-page="settings">⚙ &nbsp; Settings & keys</button>
 </nav>
 <div class="aside-foot">
@@ -108,8 +107,8 @@
 </article>
 </div>
 <div class="card" style="margin-top:16px"><h2>Connection health and recovery</h2><p id="installed-version-health" class="muted" aria-live="polite"></p><div id="connection-health" class="stack" aria-live="polite"></div><div class="checks"><button id="health-check" type="button">Check all connections</button><button id="health-reconnect" type="button">Reconnect agent</button></div><p id="wake-recovery" class="muted"></p><p class="muted">Startup, network recovery and LeetCode page loads check missed work. Late-day alerts warn at 60 and 15 minutes remaining. Chrome must be running for browser alerts. Stop/pause remains under your control.</p></div>
-<div class="card" style="margin-top:16px"><h2>Daily work has priority</h2><p id="protected-daily-budget"></p><p class="muted">Optional sessions respect the protected allowance. Estimates cover planned drafts; retries may need a higher budget.</p><small id="provider-recovery"></small></div>
-<div class="card" style="margin-top:16px"><h2>AI usage and cost</h2><div id="usage-breakdown"></div><p class="muted">USD estimates use your entered model prices. Unknown prices are not treated as free. Failed or unreported calls retain their maximum token reservation. Provider billing is the source of truth.</p></div>
+<div class="card" style="margin-top:16px"><h2>Daily progress</h2><p id="protected-daily-budget"></p><small id="provider-recovery"></small></div>
+<div class="card" style="margin-top:16px"><h2>AI usage and cost</h2><div id="usage-breakdown"></div><p class="muted">Cost uses the provider’s reported charge or the saved model rate. Usage can be estimated when a provider omits token counts.</p></div>
 <div class="card" style="margin-top:16px">
 <strong>Submission accuracy</strong>
 <p id="accuracy-summary">Accuracy metrics start with the next session.</p>
@@ -210,10 +209,6 @@
   <button id="request-more" type="button" class="quiet" hidden>Show more</button>
 </div>
 </section>
-<section class="page" id="page-weekly" hidden>
-<div class="page-title"><div><span class="eyebrow">LAST SEVEN LOCAL DAYS</span><h1>Your weekly report.</h1><p>Daily judge results and practice activity for the last seven days.</p></div></div>
-<div class="card"><label>History account<input id="weekly-account" autocomplete="off" maxlength="40"></label><div class="checks"><button id="weekly-load" type="button">Load weekly report</button><button id="weekly-download" type="button" disabled>Download report</button></div></div><div id="weekly-report" class="stack" aria-live="polite"></div>
-</section>
 <section class="page" id="page-settings" hidden>
 <div class="page-title">
 <div>
@@ -294,12 +289,8 @@
 <pre>npm run background:install</pre>
 <small>This requires the Mac administrator password. It wakes from sleep; it cannot run while fully powered off.</small>
 </div>
-<form id="reliability-settings" class="card"><h2>Protect daily completion</h2><div class="form-grid"><label>Reserved tokens per remaining daily question<input name="dailyReservePerQuestion" type="number" min="1000" max="100000" required></label><label>Provider cooldown (seconds)<input name="providerCooldownSeconds" type="number" min="30" max="1800" required></label></div><p class="muted">The full accepted count remains mandatory. Already accepted QOTD is excluded from the daily queue. Optional work waits when the daily allowance is needed.</p><button class="primary">Save reliability controls</button></form>
-<form id="advanced-settings" class="card"><h2>Practice and spending controls</h2>
-<div class="checks"><label><input type="checkbox" name="additionalChecks"> Check generated boundary inputs with LeetCode</label><label><input type="checkbox" name="adaptivePractice"> Prefer weak topics and spaced revision</label></div>
-<div class="form-grid"><label>Tokens per session<input name="sessionTokenBudget" type="number" min="1000" max="1000000" required></label><label>AI calls per session<input name="maxSessionCalls" type="number" min="1" max="1000" required></label><label>Daily estimated USD limit (0 disables)<input name="dailyCostBudgetUSD" type="number" min="0" max="10000" step="0.01" required></label>
-<label>Groq input USD / million tokens<input name="groqInput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Groq output USD / million tokens<input name="groqOutput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Gemini input USD / million tokens<input name="geminiInput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Gemini output USD / million tokens<input name="geminiOutput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Coarena input USD / million tokens<input name="coarenaInput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label><label>Coarena output USD / million tokens<input name="coarenaOutput" type="number" min="0" max="10000" step="any" placeholder="Unknown"></label></div>
-<p class="muted">Enter prices for the selected models. A daily cost limit requires known prices for the provider being called. Additional cases are generated suggestions; passing them cannot prove hidden-test correctness.</p><button class="primary">Save practice controls</button></form>
+
+
 <p id="provider-fallback" class="muted">No provider has generated a solution yet.</p>
 <button id="disconnect" class="quiet">Disconnect this browser</button>
 </section>

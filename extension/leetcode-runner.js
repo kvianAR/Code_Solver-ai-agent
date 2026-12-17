@@ -4,11 +4,13 @@ import {retryTime,temporaryFailure} from './retry-policy.js';
 export function repairQotdPreparation(run,config){
   if(!['qotd-needs-repair','question-needs-repair'].includes(run?.reviewReason))return false;
   const task=run.tasks?.find(t=>t.status==='blocked'&&(!run.currentQuestion||t.problem?.titleSlug===run.currentQuestion));
-  const limit=Number(config.maxOutputTokens)||0;
-  if(!task||!/truncat/i.test(task.feedback||'')||failedApproaches(task).length>=(task.approachLimit||APPROACH_LIMIT)||limit<8192||limit<=Math.max(task.preparationOutputLimit||0,task.preparationRepairOutputLimit||0))return false;
+  const limit=config.maxOutputTokens;
+  const oldLimit=Math.max(task?.preparationOutputLimit||0,task?.preparationRepairOutputLimit||0);
+  const expanded=limit===undefined?oldLimit>0&&!task.preparationRepair?.usesDailyBudget:limit>=8192&&limit>oldLimit;
+  if(!task||!/truncat/i.test(task.feedback||'')||failedApproaches(task).length>=(task.approachLimit||APPROACH_LIMIT)||!expanded)return false;
   task.preparationLimit=(task.preparationFailures||0)+APPROACH_LIMIT;
   task.preparationRepairOutputLimit=limit;
-  task.preparationRepair={reason:'increased-output-budget',outputLimit:limit,previousFailures:task.preparationFailures||0};
+  task.preparationRepair={reason:'increased-output-budget',outputLimit:limit,usesDailyBudget:limit===undefined,previousFailures:task.preparationFailures||0};
   return true;
 }
 function providerConfiguration(config){
@@ -196,6 +198,10 @@ export function automaticRetryDecision(run, config, now = new Date()) {
   if (!['failed','blocked','waiting','retrying','interrupted'].includes(run.status)) return {due:false, reason:'Daily run is already scheduled'};
   if (run.nextSubmissionAt && now < new Date(run.nextSubmissionAt)) {
     return {due:false,reason:'Next submission scheduled',nextAt:run.nextSubmissionAt};
+  }
+  const oldSessionBudget=(run.tasks||[]).some(task=>task.status==='blocked'&&/^Session budget reached:/i.test(task.feedback||''));
+  if(oldSessionBudget&&config.sessionTokenBudget===undefined&&config.maxSessionCalls===undefined){
+    return {due:true,reason:'The previous session budget was removed; resuming today’s run'};
   }
   if (run.status === 'interrupted') return {due:true, reason:'Interrupted run found; resuming after browser restart'};
   const nextAt=run.nextRetryAt || (run.finishedAt?new Date(new Date(run.finishedAt).getTime()+(config.automaticRetryMinutes||60)*60000).toISOString():'');
@@ -400,7 +406,7 @@ export class LeetCodeRunner {
           const prior=problem.selection==='QOTD'&&problem.alreadyAcceptedToday?accountRuns.flatMap(r=>r.date===clock.date?r.tasks||[]:[]).find(t=>t.status==='accepted'&&t.problem?.titleSlug===problem.titleSlug):null;
           const previousTasks=priorTasksFor(problem.titleSlug),previous=previousTasks.at(-1);
           const cached=!(previous?.preparationRepairProviderConfiguration===providerConfiguration(config)&&previous?.preparationProviderConfiguration!==providerConfiguration(config))&&previous?.solution&&previous.verification?.ok&&!previousTasks.some(t=>(t.submittedCodeFingerprints||[]).includes(codeFingerprint(previous.solution.code)))&&['review','retrying','waiting','blocked','interrupted','stopped'].includes(previous.status);
-          run.tasks.push(prior?{...structuredClone(prior),problem,status:'accepted'}:{problem,status:'pending',attempts:0,approachHistory:approachHistory(previousTasks),preparationFailures:Math.max(0,...previousTasks.map(t=>t.preparationFailures||0)),preparationLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.preparationLimit||0)),approachLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.approachLimit||0)),preparationProviderConfiguration:previous?.preparationProviderConfiguration,preparationRepairProviderConfiguration:previous?.preparationRepairProviderConfiguration,preparationRepairOutputLimit:Math.max(0,...previousTasks.map(t=>t.preparationRepairOutputLimit||0)),preflightCheckpoint:cached?previous.preflightCheckpoint:null,preflightAccessFailures:previous?.preflightAccessFailures||0,submitAccessFailures:previous?.submitAccessFailures||0,feedback:previous?.feedback&&previous.status!=='queued'?`Previous attempt: ${previous.feedback}${previous.solution?.code?'\nPrevious draft:\n'+previous.solution.code.slice(0,3000):''}`:'',previousProvider:previous?.provider,resumeModel:previous?.resumeModel,cachedDraft:cached?{...previous.solution,provider:previous.provider}:null});
+          run.tasks.push(prior?{...structuredClone(prior),problem,status:'accepted'}:{problem,status:'pending',attempts:0,approachHistory:approachHistory(previousTasks),preparationFailures:Math.max(0,...previousTasks.map(t=>t.preparationFailures||0)),preparationLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.preparationLimit||0)),approachLimit:Math.max(APPROACH_LIMIT,...previousTasks.map(t=>t.approachLimit||0)),preparationProviderConfiguration:previous?.preparationProviderConfiguration,preparationRepairProviderConfiguration:previous?.preparationRepairProviderConfiguration,preparationRepairOutputLimit:Math.max(0,...previousTasks.map(t=>t.preparationRepairOutputLimit||0)),preparationRepair:previousTasks.findLast(t=>t.preparationRepair)?.preparationRepair,preflightCheckpoint:cached?previous.preflightCheckpoint:null,preflightAccessFailures:previous?.preflightAccessFailures||0,submitAccessFailures:previous?.submitAccessFailures||0,feedback:previous?.feedback&&previous.status!=='queued'?`Previous attempt: ${previous.feedback}${previous.solution?.code?'\nPrevious draft:\n'+previous.solution.code.slice(0,3000):''}`:'',previousProvider:previous?.provider,resumeModel:previous?.resumeModel,cachedDraft:cached?{...previous.solution,provider:previous.provider}:null});
         }
         if (!fresh.length) return false;
         await this.io.save(run);
@@ -460,7 +466,7 @@ export class LeetCodeRunner {
           await this.io.save(run);
           if (active.stop) return await this.finishStopped(run);
           let solution;
-          task.preparationOutputLimit=config.maxOutputTokens;
+          if(config.maxOutputTokens!==undefined)task.preparationOutputLimit=config.maxOutputTokens;
           task.preparationProviderConfiguration=providerConfiguration(config);
           try {
             const rejectedCode=modelRouting||task.submittedCodeFingerprints.length?task.solution?.code:'';

@@ -1,4 +1,19 @@
 export const OPENROUTER_BASE='https://openrouter.ai/api/v1';
+let openRouterLimits,openRouterLimitsUntil=0,openRouterLimitsRequest;
+export async function providerOutputLimit(config,provider,model){
+  if((config.modelEntries?.[provider]?.baseUrl|| (provider==='groq'?config.groqBaseUrl:''))!==OPENROUTER_BASE)return;
+  if(Date.now()>=openRouterLimitsUntil){
+    openRouterLimitsRequest??=requestJSON(OPENROUTER_BASE+'/models',{redirect:'error'},5000)
+      .then(catalog=>{
+        openRouterLimits=new Map((catalog.data||[]).map(row=>[row.id,row.top_provider?.max_completion_tokens]));
+        openRouterLimitsUntil=Date.now()+3600000;
+      }).catch(()=>{openRouterLimitsUntil=Date.now()+60000;})
+      .finally(()=>{openRouterLimitsRequest=null;});
+    await openRouterLimitsRequest;
+  }
+  const limit=openRouterLimits?.get(model);
+  if(Number.isSafeInteger(limit)&&limit>0)return limit;
+}
 export class ProviderError extends Error {
   constructor(message,kind='temporary',retryAfter=0) {super(message);this.kind=kind;this.retryAfter=retryAfter;}
 }
@@ -66,7 +81,7 @@ export async function complete(provider,key,model,prompt,config) {
   } else throw new ProviderError('Unknown AI provider','request');
   const r=await requestJSON(url,{method:'POST',headers,body:JSON.stringify(body),redirect:'error'},config.requestTimeoutSeconds*1000);
   const text=anthropic?r.content?.filter(part=>part.type==='text').map(part=>part.text).join(''):gemini?r.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join(''):r.choices?.[0]?.message?.content;
-  const reportedCost=base===OPENROUTER_BASE&&Number.isFinite(r.usage?.cost)&&r.usage.cost>=0?r.usage.cost:undefined;
+  const reportedCost=url===OPENROUTER_BASE+'/chat/completions'&&Number.isFinite(r.usage?.cost)&&r.usage.cost>=0?r.usage.cost:undefined;
   let usage={tokens:r.usage?.total_tokens,inputTokens:r.usage?.prompt_tokens,outputTokens:r.usage?.completion_tokens,reportedCost};
   if(anthropic){
     const inputTokens=r.usage?(r.usage.input_tokens||0)+(r.usage.cache_creation_input_tokens||0)+(r.usage.cache_read_input_tokens||0):undefined;
